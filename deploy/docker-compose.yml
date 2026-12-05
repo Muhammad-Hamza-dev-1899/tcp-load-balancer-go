@@ -1,0 +1,37 @@
+# M1: four backends on a user-defined bridge network.
+# Ports are published to the host so the LB (running on the host for now)
+# can reach them at 127.0.0.1:8091-8094. The LB moves into Compose later.
+name: tcp-lb
+
+x-backend: &backend
+  build:
+    context: ..
+    dockerfile: Dockerfile
+  image: tcp-lb:latest
+  networks: [lbnet]
+
+services:
+  backend-1:
+    <<: *backend
+    container_name: backend-1
+    command: ["/app/backend", "-listen", ":8091", "-id", "backend-1"]
+    ports: ["8091:8091"]
+  backend-2:
+    <<: *backend
+    container_name: backend-2
+    command: ["/app/backend", "-listen", ":8092", "-id", "backend-2"]
+    ports: ["8092:8092"]
+  backend-3:
+    <<: *backend
+    container_name: backend-3
+    command: ["/app/backend", "-listen", ":8093", "-id", "backend-3"]
+    ports: ["8093:8093"]
+  backend-4:
+    <<: *backend
+    container_name: backend-4
+    command: ["/app/backend", "-listen", ":8094", "-id", "backend-4"]
+    ports: ["8094:8094"]
+
+networks:
+  lbnet:
+    driver: bridge

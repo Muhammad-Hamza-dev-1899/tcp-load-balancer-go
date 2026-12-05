@@ -1,0 +1,104 @@
+package proxy
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/rand"
+	"crypto/sha256"
+	"io"
+	"net"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/group17/tcp-lb/internal/backend"
+)
+
+// listen on a random free port (":0") so tests never collide.
+func listen(t *testing.T) net.Listener {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	return ln
+}
+
+// TestEcho10MB: client -> LB -> backend ECHO -> LB -> client.
+// The 10 MB that comes back must have the same SHA-256 as what we sent.
+func TestEcho10MB(t *testing.T) {
+	bln := listen(t)
+	go backend.Serve(bln, "backend-test")
+
+	lln := listen(t)
+	go Serve(lln, bln.Addr().String(), time.Second)
+
+	payload := make([]byte, 10<<20) // 10 MiB
+	rand.Read(payload)
+	want := sha256.Sum256(payload)
+
+	c, err := net.Dial("tcp4", lln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	conn := c.(*net.TCPConn)
+	conn.SetDeadline(time.Now().Add(30 * time.Second))
+
+	// Write in a separate goroutine. If we wrote everything first and
+	// read afterwards, the socket buffers would fill up and both
+	// sides would block forever (deadlock).
+	writeErr := make(chan error, 1)
+	go func() {
+		_, err := conn.Write(append([]byte("ECHO\n"), payload...))
+		if err == nil {
+			err = conn.CloseWrite() // half-close: "I'm done sending"
+		}
+		writeErr <- err
+	}()
+
+	r := bufio.NewReader(conn)
+	id, err := r.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(id) != "backend-test" {
+		t.Fatalf("backend id = %q", id)
+	}
+
+	h := sha256.New()
+	n, err := io.Copy(h, r) // ends when the FIN comes back through the LB
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-writeErr; err != nil {
+		t.Fatal(err)
+	}
+	if n != int64(len(payload)) {
+		t.Fatalf("got %d bytes, want %d", n, len(payload))
+	}
+	if !bytes.Equal(h.Sum(nil), want[:]) {
+		t.Fatal("SHA-256 mismatch")
+	}
+}
+
+// TestPing checks the health-probe reply directly on the backend.
+func TestPing(t *testing.T) {
+	bln := listen(t)
+	go backend.Serve(bln, "backend-test")
+
+	c, err := net.Dial("tcp4", bln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.Write([]byte("PING\n"))
+	line, err := bufio.NewReader(c).ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	if line != "PONG backend-test\n" {
+		t.Fatalf("got %q", line)
+	}
+}
