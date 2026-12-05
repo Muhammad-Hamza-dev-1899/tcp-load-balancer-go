@@ -1,0 +1,39 @@
+# Compiled binaries
+bin/
+/lb
+/backend
+/loadgen
+/status
+*.exe
+*.test
+*.out
+
+# Go coverage / profiling
+coverage.*
+*.prof
+
+# Experiment outputs (regenerate with scripts; commit final plots on purpose with git add -f)
+results/
+*.csv
+*.log
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# Secrets / local env
+.env
+.env.*
+
+# Editors & OS
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+
+# Claude Code local settings
+.claude/settings.local.json
