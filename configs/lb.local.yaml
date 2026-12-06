@@ -1,0 +1,19 @@
+# LB config for running the LB on your laptop (go run ./cmd/lb) while the
+# backends run in Docker with ports published to 127.0.0.1.
+listen_addr: ":8080"
+status_addr: ":9090"
+algorithm: round_robin
+backends:
+  - "127.0.0.1:8091"
+  - "127.0.0.1:8092"
+  - "127.0.0.1:8093"
+  - "127.0.0.1:8094"
+health:
+  inter: 500ms
+  timeout: 300ms
+  fall: 3
+  rise: 2
+  probe_mode: app
+connect_timeout: 1s
+idle_timeout: 60s
+max_retries: 2

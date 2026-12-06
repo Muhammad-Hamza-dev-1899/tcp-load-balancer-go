@@ -1,0 +1,18 @@
+# LB config for running inside Docker Compose (backends found by service name).
+listen_addr: ":8080"
+status_addr: ":9090"
+algorithm: round_robin        # round_robin | least_conn
+backends:
+  - "backend-1:8091"
+  - "backend-2:8092"
+  - "backend-3:8093"
+  - "backend-4:8094"
+health:
+  inter: 500ms                # probe every 500 ms (fixed period, ticker)
+  timeout: 300ms              # each probe must finish within 300 ms
+  fall: 3                     # 3 failures in a row  -> DOWN
+  rise: 2                     # 2 successes in a row -> UP
+  probe_mode: app             # app (PING/PONG) | tcp_connect
+connect_timeout: 1s
+idle_timeout: 60s             # set to 10s for failure experiments
+max_retries: 2

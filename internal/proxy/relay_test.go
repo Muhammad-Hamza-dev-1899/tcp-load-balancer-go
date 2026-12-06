@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/group17/tcp-lb/internal/backend"
+	"github.com/Muhammad-Hamza-dev-1899/3rd_Semester_CN_Project_TCP_Load_Balancer_and_Health_Checker/internal/backend"
 )
 
 // listen on a random free port (":0") so tests never collide.
@@ -32,7 +32,7 @@ func TestEcho10MB(t *testing.T) {
 	go backend.Serve(bln, "backend-test")
 
 	lln := listen(t)
-	go Serve(lln, bln.Addr().String(), time.Second)
+	go Serve(lln, upPool(false, bln.Addr().String()), time.Second)
 
 	payload := make([]byte, 10<<20) // 10 MiB
 	rand.Read(payload)
@@ -46,14 +46,14 @@ func TestEcho10MB(t *testing.T) {
 	conn := c.(*net.TCPConn)
 	conn.SetDeadline(time.Now().Add(30 * time.Second))
 
-	// Write in a separate goroutine. If we wrote everything first and
-	// read afterwards, the socket buffers would fill up and both
-	// sides would block forever (deadlock).
+	// Send "ECHO\n" and all 10 MiB together, then half-close.
+	// Writing in a separate goroutine avoids deadlock: if we wrote all 10 MiB before
+	// reading anything, the kernel TCP send/recv buffers would fill up and block both sides.
 	writeErr := make(chan error, 1)
 	go func() {
 		_, err := conn.Write(append([]byte("ECHO\n"), payload...))
 		if err == nil {
-			err = conn.CloseWrite() // half-close: "I'm done sending"
+			err = conn.CloseWrite() // half-close: "I'm done sending, still waiting for echo"
 		}
 		writeErr <- err
 	}()
@@ -68,7 +68,7 @@ func TestEcho10MB(t *testing.T) {
 	}
 
 	h := sha256.New()
-	n, err := io.Copy(h, r) // ends when the FIN comes back through the LB
+	n, err := io.Copy(h, r) // stops at EOF when backend's FIN comes back through the LB
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,6 +80,44 @@ func TestEcho10MB(t *testing.T) {
 	}
 	if !bytes.Equal(h.Sum(nil), want[:]) {
 		t.Fatal("SHA-256 mismatch")
+	}
+}
+
+// TestReqThroughLB checks the W1/W2 request-response wire mode end-to-end
+// through the relay: "REQ <delay_ms> <bytes>\n" -> "<id>\n" + <bytes> bytes.
+func TestReqThroughLB(t *testing.T) {
+	bln := listen(t)
+	go backend.Serve(bln, "backend-req")
+
+	lln := listen(t)
+	go Serve(lln, upPool(false, bln.Addr().String()), time.Second)
+
+	c, err := net.Dial("tcp4", lln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+
+	if _, err := c.Write([]byte("REQ 10 4096\n")); err != nil {
+		t.Fatal(err)
+	}
+
+	r := bufio.NewReader(c)
+	id, err := r.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(id) != "backend-req" {
+		t.Fatalf("backend id = %q", id)
+	}
+
+	body, err := io.ReadAll(r) // backend closes after writing 4096 bytes -> EOF propagates through LB
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(body) != 4096 {
+		t.Fatalf("got %d bytes, want 4096", len(body))
 	}
 }
 

@@ -10,7 +10,7 @@ Act as my senior systems-programming pair programmer. Help me build, test, and v
 
 ## Environment & Constraints
 - **OS & Tools:** Native Ubuntu 26.04, Go 1.26, Docker Engine + Docker Compose (working without `sudo`).
-- **Repo layout:** `~/tcp-lb` (`go mod init github.com/group17/tcp-lb`) with `cmd/lb`, `cmd/backend`, `cmd/loadgen`, `cmd/status` (or CLI viewer), `internal/`, `deploy/`, `configs/`, `scripts/`.
+- **Repo layout:** `~/Desktop/CN_Project_Load_Balancer` (`go mod init github.com/Muhammad-Hamza-dev-1899/3rd_Semester_CN_Project_TCP_Load_Balancer_and_Health_Checker`) with `cmd/lb`, `cmd/backend`, `cmd/loadgen`, `cmd/status` (or CLI viewer), `internal/`, `deploy/`, `configs/`, `scripts/`.
 - **Allowed dependencies:** Go standard library (`net`, `sync`, `sync/atomic`, `time`, `context`, `encoding/json`, `net/http` for `/status` only) + `gopkg.in/yaml.v3` ONLY. Python (`pandas`, `matplotlib`) for experiment plotting scripts.
 - **Strictly Layer 4 (IPv4 TCP).** Out of scope (do NOT add): HTTP/L7 routing, TLS termination, caching, sticky sessions, UDP, HAProxy, or optional extensions (weighted balancing / backpressure queues) until all compulsory features and experiments are complete.
 

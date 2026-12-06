@@ -1,7 +1,7 @@
 # Stage 1: build with the full Go toolchain (~800 MB image, thrown away).
 FROM golang:1.26-alpine AS build
 WORKDIR /src
-COPY go.mod ./
+COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 # CGO_ENABLED=0 -> static binaries that need no C libraries at runtime.

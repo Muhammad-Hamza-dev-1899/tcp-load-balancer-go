@@ -1,7 +1,6 @@
-// Package proxy contains the Layer 4 relay: it forwards raw TCP bytes
-// without interpreting the application payload.
-// A relay is a middleman that copies TCP bytes. It does not interpret application data.
-// It reads bytes from one socket and writes them to the other.
+// Package proxy contains the Layer 4 TCP relay.
+// A relay is a middleman that forwards raw TCP bytes between two sockets
+// without inspecting or interpreting the application payload.
 package proxy
 
 import (
@@ -10,128 +9,114 @@ import (
 	"net"
 	"sync"
 	"time"
+
+	"github.com/Muhammad-Hamza-dev-1899/3rd_Semester_CN_Project_TCP_Load_Balancer_and_Health_Checker/internal/pool"
 )
 
-// Relay copies bytes in both directions until both sides are done.
-// It returns bytes client->backend (up) and backend->client (down).
+// Relay copies bytes in both directions concurrently until both sides finish.
+// It returns bytes copied client->backend (up) and backend->client (down).
 // The caller still owns both connections and must Close them.
 func Relay(client, backend *net.TCPConn) (up, down int64) {
-	// note that both client and backend are pointers to TCP connections
-
-	// A goroutine is Go's version of a lightweight thread, it is a
-	// function that runs concurrently (independently and alongside)
-	//  other functions in your program.
-	// WaitGroup tracks all running goroutines
+	// A goroutine is Go's lightweight thread; WaitGroup lets us wait until both
+	// directions (2 goroutines) finish before returning.
 	var wg sync.WaitGroup
-	wg.Add(2) // preparing to wait for 2 goroutines
+	wg.Add(2)
 
-	// pipe copies src->dst. When src says EOF ("I'm done sending"),
-	// we pass that on with CloseWrite (sends FIN) but keep reading the
-	// other direction. That is TCP half-close.
-	// So we create a function literal (also called closure). It is a
-	// local function and its name is on the left of := (in our case, name
-	// is pipe)
+	// pipe is a closure (local function literal) that copies src -> dst.
+	// When src hits EOF (sender called CloseWrite / sent FIN), we forward that
+	// half-close with dst.CloseWrite() instead of dst.Close(), because the other
+	// direction may still be sending response bytes back.
 	pipe := func(dst, src *net.TCPConn, n *int64) {
-		// In order to cleanup the goroutines (i.e. marking them as complete)
-		// after this function's call ends, we defer it so that regardless of
-		// error or success the goroutine gets marked completed and we
-		// can proceed further
+		// defer runs wg.Done() on every exit path (normal EOF or error) so wg.Wait() never hangs.
 		defer wg.Done()
 
 		var err error
-		// io.Copy(dst, src) repeatedly reads bytes from src and writes the
-		// bytes to dst until EOF (meaning the source application has
-		// finished sending) or error
 		*n, err = io.Copy(dst, src)
 		if err != nil {
-			// A real error (reset, etc.): kill both so the other
-			// goroutine unblocks too. No goroutine is left behind.
+			// A real socket error (e.g. connection reset): close both sockets so
+			// the sibling goroutine unblocks immediately instead of leaking.
+			// Close() on *net.TCPConn is thread-safe and safe to call more than once.
 			client.Close()
 			backend.Close()
-			// Before this return gets called in case of error, the deferred
-			// statement wg.Done() gets called
 			return
 		}
-		// Else if no error, then src no longer wishes to send any request
-		// to the dst so we want to send a "FIN" from dst to the backend
-		// for that, we call dst.CloseWrite()
-		dst.CloseWrite()
 
-		// Why not simply call dst.Close() because doing so closes both the
-		// recieving and the sending directions, and the backend may still
-		// need to send its response back (echo) to the client.
+		// Clean EOF from src: forward FIN to dst (TCP half-close).
+		// Why not dst.Close()? Close() tears down both reading and writing, which
+		// would cut off any response the other side hasn't finished sending yet.
+		dst.CloseWrite()
 	}
 
-	// Now, we call the goroutines, one for client -> backend
-	// and other for backend -> client
-
-	// NOTE: the go keyword makes the function run concurrently
-	// Here we copy bytes from client to backend and store byte count in up
+	// Run both directions concurrently: client->backend (&up) and backend->client (&down).
+	// Each goroutine writes only to its own counter variable, so there is no data race.
 	go pipe(backend, client, &up)
-	// Here we copy bytes from backend to client and store bytes in down
 	go pipe(client, backend, &down)
-	wg.Wait() // wg.Wait() waits until wg.Done() called twice (because we
-	// are dealing with 2 goroutines)
-	// each goroutine writes only its own counter, so no race
+
+	wg.Wait() // blocks until both goroutines call wg.Done()
 	return up, down
 }
 
-// Serve accepts clients on ln and relays each one to backendAddr.
-// M1: a single fixed backend. Balancing comes in M3.
-func Serve(ln net.Listener, backendAddr string, connectTimeout time.Duration) error {
-	// ln is listener on the load balancer port
-	// NOTE: that this for loop keeps accepting clients, while dealing with existing
-	// clients concurrently (at the same time) until and unless we get error due to
-	// maybe the listening socket being closed
+// Serve accepts clients on ln and relays each one to a backend chosen by p.
+func Serve(ln net.Listener, p *pool.Pool, connectTimeout time.Duration) error {
+	// Accept loop runs continuously until the listening socket is closed.
 	for {
-		// Accept() waits for client to connect
-		// When client connects, it returns the connected client socket
-		// and error (if any)
-		connectedClientSocket, err := ln.Accept()
-		// IF erorr
+		clientConn, err := ln.Accept()
 		if err != nil {
 			return err
 		}
-		// else if no error
-		// NOTE: that we convert the general connection to a TCP connection
-		// because in this project we are only interested in TCP.
-		go handle(connectedClientSocket.(*net.TCPConn), backendAddr, connectTimeout)
-		// We do a goroutine because we want the current client to be handled separately
-		// from others to prevent queuing
+
+		// Narrow net.Conn to *net.TCPConn because our relay uses TCP-only CloseWrite().
+		tcpClient, ok := clientConn.(*net.TCPConn)
+		if !ok {
+			clientConn.Close()
+			log.Printf("expected *net.TCPConn from listener, got %T", clientConn)
+			continue
+		}
+
+		// Spawn one goroutine per client so slow connections don't queue other clients.
+		go handle(tcpClient, p, connectTimeout)
 	}
 }
 
-// The handle function is handed a client connection which is accepted and then this function
-// take cares of that connection from start to end
-func handle(client *net.TCPConn, backendAddr string, connectTimeout time.Duration) {
+// handle owns one accepted client connection from backend dial through relay cleanup.
+func handle(client *net.TCPConn, p *pool.Pool, connectTimeout time.Duration) {
+	// Defer client.Close() immediately because the client socket is already open.
+	// REMEMBER: Go runs defers in LIFO (reverse) order, so backend.Close() below
+	// will run before client.Close() when both connections were established.
 	defer client.Close()
 
-	// We call the net.DialTimeout(..) in which we specify "tcp4" which opens a
-	// TCP IPv4 connection from LoadBalancer to the Backend
-	backendConn, err := net.DialTimeout("tcp4", backendAddr, connectTimeout)
-
-	// If error, backend refuses or cannot be reached:
-	if err != nil {
-		log.Printf("dial %s: %v", backendAddr, err)
-		// Now deferred statement client.Close() run before return
+	// Acquire = choose a backend AND count it as active, in one locked step.
+	b := p.Acquire()
+	if b == nil {
+		// Every backend is DOWN: fail closed (deferred client.Close() runs now).
+		log.Printf("no healthy backend: closing client %s", client.RemoteAddr())
 		return
 	}
+	// defer guarantees the active count goes back down exactly once,
+	// whichever return below we leave through (dial error, relay end, ...).
+	defer p.Release(b)
+	backendAddr := b.Addr
 
-	backend := backendConn.(*net.TCPConn)
+	// Dial backend over IPv4 TCP ("tcp4") with connectTimeout so a dead/blackholed
+	// backend cannot stall this goroutine indefinitely.
+	backendConn, err := net.DialTimeout("tcp4", backendAddr, connectTimeout)
+	if err != nil {
+		log.Printf("dial %s: %v", backendAddr, err)
+		return // only client.Close() runs here since backend dial failed
+	}
 
+	backend, ok := backendConn.(*net.TCPConn)
+	if !ok {
+		backendConn.Close()
+		log.Printf("expected *net.TCPConn for backend %s, got %T", backendAddr, backendConn)
+		return
+	}
 	defer backend.Close()
+	b.MarkServed()
 
 	start := time.Now()
-
 	up, down := Relay(client, backend)
+	b.AddTraffic(up, down)
 	log.Printf("conn %s -> %s done: up=%d down=%d dur=%v",
 		client.RemoteAddr(), backendAddr, up, down, time.Since(start))
-
-	// One thing to note is that we deferred only client.Close() and not together with
-	// backend.Close(). Because initally only Client TCP connection was established.
-	// If the backend dial fails (i.e. net.DialTimeout("tcp4", backendAddr, connectionTimeout))
-	// then since we failed to make the backend TCP connection in the first place, so
-	// we only have to close the client TCP connection.
-	// REMEMBER: Go executes deferred calls in reverse order:
-	// backend.Close() runs before client.Close().
 }
