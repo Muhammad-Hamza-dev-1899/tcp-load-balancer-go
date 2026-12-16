@@ -1,0 +1,18 @@
+# LB config for LC mode: least_conn across all 4 backends.
+listen_addr: ":8080"
+status_addr: ":9090"
+algorithm: least_conn
+backends:
+  - "172.30.0.11:8091"
+  - "172.30.0.12:8092"
+  - "172.30.0.13:8093"
+  - "172.30.0.14:8094"
+health:
+  inter: 500ms
+  timeout: 300ms
+  fall: 3
+  rise: 2
+  probe_mode: app
+connect_timeout: 1s
+idle_timeout: 60s
+max_retries: 2

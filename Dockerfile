@@ -7,7 +7,8 @@ COPY . .
 # CGO_ENABLED=0 -> static binaries that need no C libraries at runtime.
 RUN CGO_ENABLED=0 go build -o /out/backend ./cmd/backend \
  && CGO_ENABLED=0 go build -o /out/lb ./cmd/lb \
- && CGO_ENABLED=0 go build -o /out/status ./cmd/status
+ && CGO_ENABLED=0 go build -o /out/status ./cmd/status \
+ && CGO_ENABLED=0 go build -o /out/loadgen ./cmd/loadgen
 
 # Stage 2: tiny runtime image with only the binaries.
 # alpine (not scratch) so we keep a shell for debugging.
