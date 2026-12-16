@@ -142,3 +142,32 @@ func TestLastChangeUpdatesOnlyOnFlip(t *testing.T) {
 		t.Fatalf("LastChange moved on no-op SetHealthy(true): %v -> %v", t1, b.LastChange())
 	}
 }
+
+func TestAcquireExcluding(t *testing.T) {
+	for _, lc := range []bool{false, true} {
+		p := newUp(lc)
+		bs := p.Backends()
+		exclude := map[*Backend]bool{bs[0]: true, bs[2]: true}
+		got := map[string]int{}
+		for i := 0; i < 20; i++ {
+			b := p.AcquireExcluding(exclude)
+			if b == nil {
+				t.Fatalf("leastConn=%v: got nil while 2 backends remain", lc)
+			}
+			if exclude[b] {
+				t.Fatalf("leastConn=%v: picked excluded backend %s", lc, b.Addr)
+			}
+			got[b.Addr]++
+			p.Release(b)
+		}
+		if len(got) != 2 {
+			t.Fatalf("leastConn=%v: expected picks across remaining 2 backends, got %v", lc, got)
+		}
+
+		// Excluding every backend must return nil.
+		all := map[*Backend]bool{bs[0]: true, bs[1]: true, bs[2]: true, bs[3]: true}
+		if b := p.AcquireExcluding(all); b != nil {
+			t.Fatalf("leastConn=%v: expected nil when all excluded, got %s", lc, b.Addr)
+		}
+	}
+}

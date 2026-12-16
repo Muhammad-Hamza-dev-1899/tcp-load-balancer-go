@@ -87,14 +87,21 @@ func (p *Pool) Backends() []*Backend { return p.backends }
 // It returns nil if every backend is DOWN (caller must fail closed).
 // Every non-nil result must be paired with exactly one Release.
 func (p *Pool) Acquire() *Backend {
+	return p.AcquireExcluding(nil)
+}
+
+// AcquireExcluding picks a healthy backend not in exclude and increments its active count.
+// It returns nil if no untried healthy backend exists.
+// Every non-nil result must be paired with exactly one Release.
+func (p *Pool) AcquireExcluding(exclude map[*Backend]bool) *Backend {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	var b *Backend
 	if p.leastConn {
-		b = p.pickLeastConn()
+		b = p.pickLeastConn(exclude)
 	} else {
-		b = p.pickRoundRobin()
+		b = p.pickRoundRobin(exclude)
 	}
 	if b != nil {
 		b.active.Add(1)
@@ -106,28 +113,30 @@ func (p *Pool) Acquire() *Backend {
 func (p *Pool) Release(b *Backend) { b.active.Add(-1) }
 
 // pickRoundRobin walks forward from p.next and takes the first healthy
-// backend. DOWN backends are skipped, so traffic cycles over UP ones only.
-func (p *Pool) pickRoundRobin() *Backend {
+// backend not in exclude. DOWN backends are skipped, so traffic cycles over UP ones only.
+func (p *Pool) pickRoundRobin(exclude map[*Backend]bool) *Backend {
 	n := len(p.backends)
 	for i := 0; i < n; i++ {
 		idx := (p.next + i) % n
-		if b := p.backends[idx]; b.Healthy() {
-			p.next = (idx + 1) % n // next call starts after this one
-			return b
+		b := p.backends[idx]
+		if !b.Healthy() || exclude[b] {
+			continue
 		}
+		p.next = (idx + 1) % n // next call starts after this one
+		return b
 	}
 	return nil
 }
 
-// pickLeastConn takes the healthy backend with the fewest active
+// pickLeastConn takes the healthy, non-excluded backend with the fewest active
 // connections. Ties go to the first one found starting from p.next, and
 // p.next moves forward every call, so tied backends take turns.
-func (p *Pool) pickLeastConn() *Backend {
+func (p *Pool) pickLeastConn(exclude map[*Backend]bool) *Backend {
 	n := len(p.backends)
 	var best *Backend
 	for i := 0; i < n; i++ {
 		b := p.backends[(p.next+i)%n]
-		if !b.Healthy() {
+		if !b.Healthy() || exclude[b] {
 			continue
 		}
 		if best == nil || b.Active() < best.Active() {

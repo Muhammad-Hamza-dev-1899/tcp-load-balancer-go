@@ -39,5 +39,5 @@ func main() {
 	log.Printf("lb listening on %s (%s over %d backends)", cfg.ListenAddr, cfg.Algorithm, len(cfg.Backends))
 
 	// cfg.IdleTimeout will be enforced inside proxy in the next milestone.
-	log.Fatal(proxy.Serve(ln, p, cfg.ConnectTimeout))
+	log.Fatal(proxy.Serve(ln, p, cfg.ConnectTimeout, cfg.MaxRetries))
 }
