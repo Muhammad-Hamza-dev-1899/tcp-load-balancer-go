@@ -1,12 +1,13 @@
-# LB config for running inside Docker Compose (backends found by service name).
+# LB config for running inside Docker Compose.
+# Static backend IPs ensure failure tests measure TCP behaviour rather than Docker DNS.
 listen_addr: ":8080"
 status_addr: ":9090"
 algorithm: round_robin        # round_robin | least_conn
 backends:
-  - "backend-1:8091"
-  - "backend-2:8092"
-  - "backend-3:8093"
-  - "backend-4:8094"
+  - "172.30.0.11:8091"
+  - "172.30.0.12:8092"
+  - "172.30.0.13:8093"
+  - "172.30.0.14:8094"
 health:
   inter: 500ms                # probe every 500 ms (fixed period, ticker)
   timeout: 300ms              # each probe must finish within 300 ms
@@ -14,5 +15,5 @@ health:
   rise: 2                     # 2 successes in a row -> UP
   probe_mode: app             # app (PING/PONG) | tcp_connect
 connect_timeout: 1s
-idle_timeout: 60s             # set to 10s for failure experiments
+idle_timeout: 60s             # use configs/lb.idle10.yaml for 10s failure tests
 max_retries: 2

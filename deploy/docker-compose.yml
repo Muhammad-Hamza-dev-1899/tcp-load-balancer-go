@@ -1,14 +1,13 @@
-# M1: four backends on a user-defined bridge network.
-# Ports are published to the host so the LB (running on the host for now)
-# can reach them at 127.0.0.1:8091-8094. The LB moves into Compose later.
+# Layer 4 TCP Load Balancer + 4 controlled backends on a fixed IPv4 bridge subnet.
+# Static IPs let failure tests exercise TCP timeouts/resets instead of Docker DNS NXDOMAIN.
 name: tcp-loadbalancer
 
-# Only backend-1 builds the image; the other three reuse it. If all four
-# had `build:`, they would race to write the same tcp-lb:latest tag and fail.
+# Only backend-1 builds the image; the other services reuse it so parallel
+# builds do not race on the same tcp-lb:latest tag.
 x-backend: &backend
   image: tcp-lb:latest
-  pull_policy: never        # local image only; never look on Docker Hub
-  networks: [lbnet]
+  pull_policy: never
+  restart: "no"
 
 services:
   backend-1:
@@ -19,22 +18,67 @@ services:
     container_name: backend-1
     command: ["/app/backend", "-listen", ":8091", "-id", "backend-1"]
     ports: ["8091:8091"]
+    networks:
+      lbnet:
+        ipv4_address: 172.30.0.11
+
   backend-2:
     <<: *backend
     container_name: backend-2
     command: ["/app/backend", "-listen", ":8092", "-id", "backend-2"]
     ports: ["8092:8092"]
+    networks:
+      lbnet:
+        ipv4_address: 172.30.0.12
+
   backend-3:
     <<: *backend
     container_name: backend-3
     command: ["/app/backend", "-listen", ":8093", "-id", "backend-3"]
     ports: ["8093:8093"]
+    networks:
+      lbnet:
+        ipv4_address: 172.30.0.13
+
   backend-4:
     <<: *backend
     container_name: backend-4
     command: ["/app/backend", "-listen", ":8094", "-id", "backend-4"]
     ports: ["8094:8094"]
+    networks:
+      lbnet:
+        ipv4_address: 172.30.0.14
+
+  lb:
+    image: tcp-lb:latest
+    pull_policy: never
+    restart: "no"
+    container_name: lb
+    depends_on: [backend-1, backend-2, backend-3, backend-4]
+    command: ["/app/lb", "-config", "${LB_CONFIG:-/etc/lb/lb.yaml}"]
+    ports:
+      - "8080:8080"
+      - "9090:9090"
+    volumes:
+      - ../configs:/etc/lb:ro
+    networks:
+      lbnet:
+        ipv4_address: 172.30.0.10
+
+  # Run loadgen inside lbnet (`docker compose -f deploy/docker-compose.yml run --rm loadgen ...`)
+  # so direct (D0) and proxied (P1/RR/LC) benchmarks share the exact same bridge path.
+  loadgen:
+    image: tcp-lb:latest
+    pull_policy: never
+    profiles: ["tools"]
+    entrypoint: ["/app/loadgen"]
+    volumes:
+      - ../results:/results
+    networks: [lbnet]
 
 networks:
   lbnet:
     driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
