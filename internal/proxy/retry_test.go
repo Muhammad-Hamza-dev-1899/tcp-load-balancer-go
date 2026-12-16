@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -36,7 +37,9 @@ func TestRetryDeadBackendMarkedHealthy(t *testing.T) {
 
 			p := upPool(lc, dead, liveLn.Addr().String())
 			lln := listen(t)
-			go Serve(lln, p, time.Second, 1)
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			go Serve(ctx, lln, p, Options{ConnectTimeout: time.Second, MaxRetries: 1})
 
 			var wg sync.WaitGroup
 			errs := make(chan error, 20)
@@ -81,7 +84,9 @@ func TestRetryLimitRespected(t *testing.T) {
 	// maxRetries = 2 allows 3 total attempts (b1, b2, b3): first client must NOT reach b4.
 	p2 := upPool(false, addrs...)
 	lln2 := listen(t)
-	go Serve(lln2, p2, 500*time.Millisecond, 2)
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	t.Cleanup(cancel2)
+	go Serve(ctx2, lln2, p2, Options{ConnectTimeout: 500 * time.Millisecond, MaxRetries: 2})
 
 	if id, err := request(lln2.Addr().String(), 0); err == nil {
 		t.Fatalf("expected failure when 3 dead backends precede live one and maxRetries=2, got %q", id)
@@ -91,7 +96,9 @@ func TestRetryLimitRespected(t *testing.T) {
 	// maxRetries = 3 allows 4 total attempts: first client reaches b4 and succeeds.
 	p3 := upPool(false, addrs...)
 	lln3 := listen(t)
-	go Serve(lln3, p3, 500*time.Millisecond, 3)
+	ctx3, cancel3 := context.WithCancel(context.Background())
+	t.Cleanup(cancel3)
+	go Serve(ctx3, lln3, p3, Options{ConnectTimeout: 500 * time.Millisecond, MaxRetries: 3})
 
 	id, err := request(lln3.Addr().String(), 0)
 	if err != nil {
@@ -140,7 +147,9 @@ func TestNeverReplayAfterForwardingStarts(t *testing.T) {
 
 	p := upPool(false, dropLn.Addr().String(), liveLn.Addr().String())
 	lln := listen(t)
-	go Serve(lln, p, time.Second, 2)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go Serve(ctx, lln, p, Options{ConnectTimeout: time.Second, MaxRetries: 2})
 
 	if id, err := request(lln.Addr().String(), 0); err == nil {
 		t.Fatalf("expected error after backend closed mid-request, got %q", id)
@@ -161,7 +170,9 @@ func TestDownDoesNotKillActiveConnection(t *testing.T) {
 
 	p := upPool(false, b1Ln.Addr().String(), b2Ln.Addr().String())
 	lln := listen(t)
-	go Serve(lln, p, time.Second, 2)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go Serve(ctx, lln, p, Options{ConnectTimeout: time.Second, MaxRetries: 2})
 
 	// Start a slower request on b1 (first in RR order).
 	c, err := net.Dial("tcp4", lln.Addr().String())
@@ -225,7 +236,7 @@ func TestAcceptLoopSurvivesTempError(t *testing.T) {
 	p := upPool(false, bln.Addr().String())
 	serveErr := make(chan error, 1)
 	go func() {
-		serveErr <- Serve(fln, p, time.Second, 0)
+		serveErr <- Serve(context.Background(), fln, p, Options{ConnectTimeout: time.Second})
 	}()
 
 	// First Accept returns syscall.EMFILE; Serve must back off and accept our request.

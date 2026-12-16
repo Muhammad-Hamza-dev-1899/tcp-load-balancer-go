@@ -4,12 +4,14 @@
 package proxy
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Muhammad-Hamza-dev-1899/3rd_Semester_CN_Project_TCP_Load_Balancer_and_Health_Checker/internal/pool"
@@ -17,57 +19,117 @@ import (
 
 var errNoBackend = errors.New("no untried healthy backend")
 
-// Relay copies bytes in both directions concurrently until both sides finish.
-// It returns bytes copied client->backend (up) and backend->client (down).
+// Options configures connection timeouts and retry limits for Serve.
+type Options struct {
+	ConnectTimeout time.Duration
+	IdleTimeout    time.Duration
+	MaxRetries     int
+}
+
+// Relay copies bytes in both directions concurrently until both sides finish,
+// a socket error happens, or no bytes move in either direction for idleTimeout.
+// When non-nil, onUp and onDown are invoked live as bytes are written.
 // The caller still owns both connections and must Close them.
-func Relay(client, backend *net.TCPConn) (up, down int64) {
-	// A goroutine is Go's lightweight thread; WaitGroup lets us wait until both
-	// directions (2 goroutines) finish before returning.
+func Relay(client, backend *net.TCPConn, idleTimeout time.Duration, onUp, onDown func(int64)) (up, down int64) {
+	// Track activity relative to start using monotonic time so wall-clock
+	// adjustments cannot falsely trigger or delay idle expiration.
+	start := time.Now()
+	var lastActivity atomic.Int64
+	touch := func() {}
+	if idleTimeout > 0 {
+		touch = func() {
+			lastActivity.Store(int64(time.Since(start)))
+		}
+		done := make(chan struct{})
+		defer close(done)
+		go watchIdle(client, backend, start, &lastActivity, idleTimeout, done)
+	}
+
 	var wg sync.WaitGroup
 	wg.Add(2)
 
-	// pipe is a closure (local function literal) that copies src -> dst.
-	// When src hits EOF (sender called CloseWrite / sent FIN), we forward that
-	// half-close with dst.CloseWrite() instead of dst.Close(), because the other
-	// direction may still be sending response bytes back.
-	pipe := func(dst, src *net.TCPConn, n *int64) {
-		// defer runs wg.Done() on every exit path (normal EOF or error) so wg.Wait() never hangs.
+	pipe := func(dst, src *net.TCPConn, total *int64, onBytes func(int64)) {
 		defer wg.Done()
-
-		var err error
-		*n, err = io.Copy(dst, src)
-		if err != nil {
-			// A real socket error (e.g. connection reset): close both sockets so
-			// the sibling goroutine unblocks immediately instead of leaking.
-			// Close() on *net.TCPConn is thread-safe and safe to call more than once.
-			client.Close()
-			backend.Close()
-			return
+		buf := make([]byte, 32*1024)
+		for {
+			nr, rerr := src.Read(buf)
+			if nr > 0 {
+				touch()
+				nw, werr := dst.Write(buf[:nr])
+				if nw > 0 {
+					*total += int64(nw)
+					if onBytes != nil {
+						onBytes(int64(nw))
+					}
+					touch()
+				}
+				if werr != nil {
+					// Closing both sockets unblocks the sibling goroutine immediately.
+					client.Close()
+					backend.Close()
+					return
+				}
+			}
+			if rerr != nil {
+				if errors.Is(rerr, io.EOF) {
+					// Forward TCP half-close FIN so the peer can still finish sending.
+					dst.CloseWrite()
+					return
+				}
+				client.Close()
+				backend.Close()
+				return
+			}
 		}
-
-		// Clean EOF from src: forward FIN to dst (TCP half-close).
-		// Why not dst.Close()? Close() tears down both reading and writing, which
-		// would cut off any response the other side hasn't finished sending yet.
-		dst.CloseWrite()
 	}
 
-	// Run both directions concurrently: client->backend (&up) and backend->client (&down).
-	// Each goroutine writes only to its own counter variable, so there is no data race.
-	go pipe(backend, client, &up)
-	go pipe(client, backend, &down)
+	go pipe(backend, client, &up, onUp)
+	go pipe(client, backend, &down, onDown)
 
-	wg.Wait() // blocks until both goroutines call wg.Done()
+	wg.Wait()
 	return up, down
 }
 
+// watchIdle closes both sockets once neither direction has moved bytes for idleTimeout.
+// Using one shared activity timestamp prevents cutting off a long one-way transfer
+// and ensures a blocked Write also times out when progress stalls.
+func watchIdle(client, backend *net.TCPConn, start time.Time, lastActivity *atomic.Int64, idleTimeout time.Duration, done <-chan struct{}) {
+	timer := time.NewTimer(idleTimeout)
+	defer timer.Stop()
+
+	for {
+		select {
+		case <-done:
+			return
+		case <-timer.C:
+			idleFor := time.Since(start) - time.Duration(lastActivity.Load())
+			if idleFor >= idleTimeout {
+				client.Close()
+				backend.Close()
+				return
+			}
+			timer.Reset(idleTimeout - idleFor)
+		}
+	}
+}
+
 // Serve accepts clients on ln and relays each one to a backend chosen by p.
-// Temporary accept errors (such as EMFILE) back off briefly instead of killing the LB;
-// Serve returns only when ln is closed.
-func Serve(ln net.Listener, p *pool.Pool, connectTimeout time.Duration, maxRetries int) error {
+// Temporary accept errors (such as EMFILE) back off briefly instead of killing the LB.
+// Canceling ctx closes ln, stops accepting, and waits for active connections to exit.
+func Serve(ctx context.Context, ln net.Listener, p *pool.Pool, opts Options) error {
+	stop := context.AfterFunc(ctx, func() { ln.Close() })
+	defer stop()
+
+	var conns sync.WaitGroup
+	defer conns.Wait()
+
 	var tempDelay time.Duration
 	for {
 		clientConn, err := ln.Accept()
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
 			if errors.Is(err, net.ErrClosed) {
 				return err
 			}
@@ -81,7 +143,13 @@ func Serve(ln net.Listener, p *pool.Pool, connectTimeout time.Duration, maxRetri
 				}
 			}
 			log.Printf("accept error (%v); retrying in %v", err, tempDelay)
-			time.Sleep(tempDelay)
+			timer := time.NewTimer(tempDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil
+			case <-timer.C:
+			}
 			continue
 		}
 		tempDelay = 0
@@ -95,18 +163,22 @@ func Serve(ln net.Listener, p *pool.Pool, connectTimeout time.Duration, maxRetri
 		}
 
 		// Spawn one goroutine per client so slow connections don't queue other clients.
-		go handle(tcpClient, p, connectTimeout, maxRetries)
+		conns.Add(1)
+		go func() {
+			defer conns.Done()
+			handle(tcpClient, p, opts)
+		}()
 	}
 }
 
 // handle owns one accepted client connection from backend dial through relay cleanup.
-func handle(client *net.TCPConn, p *pool.Pool, connectTimeout time.Duration, maxRetries int) {
+func handle(client *net.TCPConn, p *pool.Pool, opts Options) {
 	// Defer client.Close() immediately because the client socket is already open.
 	// REMEMBER: Go runs defers in LIFO (reverse) order, so backend.Close() below
 	// will run before client.Close() when both connections were established.
 	defer client.Close()
 
-	b, backend := dialWithRetries(p, connectTimeout, maxRetries)
+	b, backend := dialWithRetries(p, opts.ConnectTimeout, opts.MaxRetries)
 	if b == nil {
 		log.Printf("no reachable backend: closing client %s", client.RemoteAddr())
 		return
@@ -118,8 +190,7 @@ func handle(client *net.TCPConn, p *pool.Pool, connectTimeout time.Duration, max
 
 	b.MarkServed()
 	start := time.Now()
-	up, down := Relay(client, backend)
-	b.AddTraffic(up, down)
+	up, down := Relay(client, backend, opts.IdleTimeout, b.AddBytesIn, b.AddBytesOut)
 	log.Printf("conn %s -> %s done: up=%d down=%d dur=%v",
 		client.RemoteAddr(), b.Addr, up, down, time.Since(start))
 }
