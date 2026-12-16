@@ -2,9 +2,14 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"log"
 	"net"
+	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/Muhammad-Hamza-dev-1899/3rd_Semester_CN_Project_TCP_Load_Balancer_and_Health_Checker/internal/backend"
 )
@@ -23,6 +28,12 @@ func main() {
 	}
 	log.Printf("[%s] listening on %s", *id, *listen)
 
-	// Serve blocks until the listener fails; log.Fatal prints the error and exits with code 1.
-	log.Fatal(backend.Serve(ln, *id))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	stopLn := context.AfterFunc(ctx, func() { ln.Close() })
+	defer stopLn()
+
+	if err := backend.Serve(ln, *id); err != nil && (!errors.Is(err, net.ErrClosed) || ctx.Err() == nil) {
+		log.Fatal(err)
+	}
 }
