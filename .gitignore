@@ -12,14 +12,18 @@ bin/
 coverage.*
 *.prof
 
-# Experiment outputs (regenerate with scripts; commit final plots on purpose with git add -f)
+# Experiment outputs (regenerate with scripts; commit only final tables/plots under docs/results/)
 results/
 *.csv
+!docs/results/
+!docs/results/*.csv
 *.log
 
 # Python
 __pycache__/
 *.pyc
+*.pyo
+.pytest_cache/
 .venv/
 venv/
 .ipynb_checkpoints/

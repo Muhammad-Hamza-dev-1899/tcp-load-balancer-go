@@ -1,0 +1,4 @@
+timestamp_utc,phase,open_fds,active_connections,healthy_backends
+2026-12-16T09:05:22.476Z,before_load,8,0,4
+2026-12-16T09:05:23.114Z,during_load,58,28,4
+2026-12-16T09:05:29.644Z,after_idle,8,0,4
