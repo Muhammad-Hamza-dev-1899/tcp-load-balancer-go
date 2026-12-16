@@ -3,6 +3,7 @@ package pool
 import (
 	"sync"
 	"testing"
+	"time"
 )
 
 var addrs = []string{"b1:1", "b2:2", "b3:3", "b4:4"}
@@ -111,5 +112,33 @@ func TestConcurrentCountsReturnToZero(t *testing.T) {
 		if total != 200 {
 			t.Fatalf("total=%d, want 200", total)
 		}
+	}
+}
+
+func TestLastChangeUpdatesOnlyOnFlip(t *testing.T) {
+	p := New([]string{"b1:1"}, false)
+	b := p.Backends()[0]
+	t0 := b.LastChange()
+	if t0.IsZero() {
+		t.Fatal("expected initial LastChange to be set")
+	}
+
+	time.Sleep(2 * time.Millisecond)
+	b.SetHealthy(false) // already DOWN: must not overwrite timestamp
+	if !b.LastChange().Equal(t0) {
+		t.Fatalf("LastChange moved on no-op SetHealthy(false): %v -> %v", t0, b.LastChange())
+	}
+
+	time.Sleep(2 * time.Millisecond)
+	b.SetHealthy(true)
+	t1 := b.LastChange()
+	if !t1.After(t0) {
+		t.Fatalf("LastChange did not advance on flip to UP: %v -> %v", t0, t1)
+	}
+
+	time.Sleep(2 * time.Millisecond)
+	b.SetHealthy(true) // already UP: must not overwrite timestamp
+	if !b.LastChange().Equal(t1) {
+		t.Fatalf("LastChange moved on no-op SetHealthy(true): %v -> %v", t1, b.LastChange())
 	}
 }
