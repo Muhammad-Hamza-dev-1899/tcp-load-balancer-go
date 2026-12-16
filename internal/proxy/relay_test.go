@@ -32,7 +32,7 @@ func TestEcho10MB(t *testing.T) {
 	go backend.Serve(bln, "backend-test")
 
 	lln := listen(t)
-	go Serve(lln, upPool(false, bln.Addr().String()), time.Second)
+	go Serve(lln, upPool(false, bln.Addr().String()), time.Second, 2)
 
 	payload := make([]byte, 10<<20) // 10 MiB
 	rand.Read(payload)
@@ -90,7 +90,7 @@ func TestReqThroughLB(t *testing.T) {
 	go backend.Serve(bln, "backend-req")
 
 	lln := listen(t)
-	go Serve(lln, upPool(false, bln.Addr().String()), time.Second)
+	go Serve(lln, upPool(false, bln.Addr().String()), time.Second, 2)
 
 	c, err := net.Dial("tcp4", lln.Addr().String())
 	if err != nil {

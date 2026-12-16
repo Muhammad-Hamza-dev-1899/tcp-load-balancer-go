@@ -34,7 +34,7 @@ func startCluster(t *testing.T, leastConn bool) (lbAddr string, p *pool.Pool) {
 	}
 	p = upPool(leastConn, addrs...)
 	lln := listen(t)
-	go Serve(lln, p, time.Second)
+	go Serve(lln, p, time.Second, 2)
 	return lln.Addr().String(), p
 }
 
