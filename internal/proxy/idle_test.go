@@ -209,12 +209,24 @@ func TestLiveByteCountersDuringTransfer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	in, out := b.Bytes()
-	if in < int64(len("ECHO\n")+len(payload)) || out < int64(len(got)) {
-		t.Fatalf("expected live byte counts while connection open, got in=%d out=%d", in, out)
+	// Wait briefly for the LB goroutine to execute AddBytesOut right after Write returns,
+	// while the connection is still open (Active() == 1).
+	deadline := time.Now().Add(500 * time.Millisecond)
+	wantIn, wantOut := int64(len("ECHO\n")+len(payload)), int64(len(got))
+	for time.Now().Before(deadline) {
+		in, out := b.Bytes()
+		if in >= wantIn && out >= wantOut {
+			if b.Active() != 1 {
+				t.Fatalf("expected connection still active while verifying live counters, got %d", b.Active())
+			}
+			c.Close()
+			waitIdle(t, p)
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	c.Close()
-	waitIdle(t, p)
+	in, out := b.Bytes()
+	t.Fatalf("expected live byte counts while connection open, got in=%d out=%d", in, out)
 }
 
 // TestGoroutineCountReturnsToBaseline checks that active relays, idle timeouts,
