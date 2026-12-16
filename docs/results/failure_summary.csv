@@ -1,0 +1,7 @@
+scenario,probe_mode,detection_time_ms,recovery_time_ms,total_requests,ok_requests,failed_requests,max_latency_ms,note
+S1,app,1628.0,670.0,963,962,1,1052.1,
+S2,app,1623.0,683.0,1014,1014,0,6421.3,connect_timeout retry bridged detection window
+S3a,app,1628.0,288.0,795,795,0,6039.1,
+S3b,tcp_connect,,,651,646,5,4003.2,control: backend stayed UP; paused traffic timed out
+S3c,app (idle=10s),1569.0,574.0,40,40,0,9993.0,"active_while_down=2, idle_close=9.992s/9.993s, drain_ok=True"
+S4,app,1600.0,1468.0,95014,680,94334,2001.5,all 4 DOWN -> immediate fail-closed
