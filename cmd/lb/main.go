@@ -1,13 +1,14 @@
 // Command lb is the Layer 4 TCP load balancer.
-// M3: balances across all backends with round_robin or least_conn.
 package main
 
 import (
+	"context"
 	"flag"
 	"log"
 	"net"
 
 	"github.com/Muhammad-Hamza-dev-1899/3rd_Semester_CN_Project_TCP_Load_Balancer_and_Health_Checker/internal/config"
+	"github.com/Muhammad-Hamza-dev-1899/3rd_Semester_CN_Project_TCP_Load_Balancer_and_Health_Checker/internal/health"
 	"github.com/Muhammad-Hamza-dev-1899/3rd_Semester_CN_Project_TCP_Load_Balancer_and_Health_Checker/internal/pool"
 	"github.com/Muhammad-Hamza-dev-1899/3rd_Semester_CN_Project_TCP_Load_Balancer_and_Health_Checker/internal/proxy"
 )
@@ -33,13 +34,10 @@ func main() {
 		log.Fatalf("listen %s: %v", cfg.ListenAddr, err)
 	}
 	p := pool.New(cfg.Backends, cfg.Algorithm == config.LeastConn)
-	// TEMPORARY (M3 only): no health checker yet, so mark every backend UP.
-	// M4 deletes this loop; backends will then start DOWN until probes pass.
-	for _, b := range p.Backends() {
-		b.SetHealthy(true)
-	}
+	// Start active health checks; backends stay DOWN until rise probes succeed.
+	go health.New(p, cfg.Health).Run(context.Background())
 	log.Printf("lb listening on %s (%s over %d backends)", cfg.ListenAddr, cfg.Algorithm, len(cfg.Backends))
 
-	// cfg.IdleTimeout is validated in M2 and will be enforced inside proxy in M5.
+	// cfg.IdleTimeout will be enforced inside proxy in the next milestone.
 	log.Fatal(proxy.Serve(ln, p, cfg.ConnectTimeout))
 }

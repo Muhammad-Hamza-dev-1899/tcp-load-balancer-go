@@ -4,6 +4,7 @@ package pool
 import (
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // Backend is one upstream server plus its live counters.
@@ -14,15 +15,32 @@ import (
 type Backend struct {
 	Addr string
 
-	healthy  atomic.Bool  // set by the health checker (M4)
-	active   atomic.Int64 // connections open right now (Least-Conn uses this)
-	total    atomic.Int64 // connections served since start
-	bytesIn  atomic.Int64 // client -> backend
-	bytesOut atomic.Int64 // backend -> client
+	healthy    atomic.Bool  // set by the health checker
+	lastChange atomic.Int64 // Unix nanoseconds of last health state change
+	active     atomic.Int64 // connections open right now (Least-Conn uses this)
+	total      atomic.Int64 // connections served since start
+	bytesIn    atomic.Int64 // client -> backend
+	bytesOut   atomic.Int64 // backend -> client
 }
 
-func (b *Backend) Healthy() bool          { return b.healthy.Load() }
-func (b *Backend) SetHealthy(up bool)     { b.healthy.Store(up) }
+func (b *Backend) Healthy() bool { return b.healthy.Load() }
+
+// SetHealthy updates the backend health state and records the timestamp when it flips.
+func (b *Backend) SetHealthy(up bool) {
+	if b.healthy.Swap(up) != up {
+		b.lastChange.Store(time.Now().UTC().UnixNano())
+	}
+}
+
+// LastChange returns the UTC time of the most recent health state transition.
+func (b *Backend) LastChange() time.Time {
+	ns := b.lastChange.Load()
+	if ns == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns).UTC()
+}
+
 func (b *Backend) Active() int64          { return b.active.Load() }
 func (b *Backend) Total() int64           { return b.total.Load() }
 func (b *Backend) Bytes() (in, out int64) { return b.bytesIn.Load(), b.bytesOut.Load() }
@@ -53,8 +71,11 @@ type Pool struct {
 // must see `rise` good probes before any traffic is sent to them.
 func New(addrs []string, leastConn bool) *Pool {
 	p := &Pool{leastConn: leastConn}
+	now := time.Now().UTC().UnixNano()
 	for _, a := range addrs {
-		p.backends = append(p.backends, &Backend{Addr: a})
+		b := &Backend{Addr: a}
+		b.lastChange.Store(now)
+		p.backends = append(p.backends, b)
 	}
 	return p
 }
