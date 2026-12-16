@@ -1,0 +1,15 @@
+# LB config for P1 mode: proxy in front of a single backend.
+listen_addr: ":8080"
+status_addr: ":9090"
+algorithm: round_robin
+backends:
+  - "172.30.0.11:8091"
+health:
+  inter: 500ms
+  timeout: 300ms
+  fall: 3
+  rise: 2
+  probe_mode: app
+connect_timeout: 1s
+idle_timeout: 60s
+max_retries: 2
