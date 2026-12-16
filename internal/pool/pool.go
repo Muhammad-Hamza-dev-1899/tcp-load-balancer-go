@@ -45,11 +45,17 @@ func (b *Backend) Active() int64          { return b.active.Load() }
 func (b *Backend) Total() int64           { return b.total.Load() }
 func (b *Backend) Bytes() (in, out int64) { return b.bytesIn.Load(), b.bytesOut.Load() }
 
-// AddTraffic records one finished connection's byte counts.
+// AddTraffic records completed connection byte counts.
 func (b *Backend) AddTraffic(in, out int64) {
 	b.bytesIn.Add(in)
 	b.bytesOut.Add(out)
 }
+
+// AddBytesIn adds n client->backend bytes live during an active relay.
+func (b *Backend) AddBytesIn(n int64) { b.bytesIn.Add(n) }
+
+// AddBytesOut adds n backend->client bytes live during an active relay.
+func (b *Backend) AddBytesOut(n int64) { b.bytesOut.Add(n) }
 
 // MarkServed counts one connection that reached the backend.
 func (b *Backend) MarkServed() { b.total.Add(1) }

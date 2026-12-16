@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -34,7 +35,9 @@ func startCluster(t *testing.T, leastConn bool) (lbAddr string, p *pool.Pool) {
 	}
 	p = upPool(leastConn, addrs...)
 	lln := listen(t)
-	go Serve(lln, p, time.Second, 2)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go Serve(ctx, lln, p, Options{ConnectTimeout: time.Second, MaxRetries: 2})
 	return lln.Addr().String(), p
 }
 

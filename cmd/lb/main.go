@@ -6,6 +6,11 @@ import (
 	"flag"
 	"log"
 	"net"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
 
 	"github.com/Muhammad-Hamza-dev-1899/3rd_Semester_CN_Project_TCP_Load_Balancer_and_Health_Checker/internal/config"
 	"github.com/Muhammad-Hamza-dev-1899/3rd_Semester_CN_Project_TCP_Load_Balancer_and_Health_Checker/internal/health"
@@ -33,11 +38,49 @@ func main() {
 	if err != nil {
 		log.Fatalf("listen %s: %v", cfg.ListenAddr, err)
 	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	p := pool.New(cfg.Backends, cfg.Algorithm == config.LeastConn)
+
 	// Start active health checks; backends stay DOWN until rise probes succeed.
-	go health.New(p, cfg.Health).Run(context.Background())
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		health.New(p, cfg.Health).Run(ctx)
+	}()
+
 	log.Printf("lb listening on %s (%s over %d backends)", cfg.ListenAddr, cfg.Algorithm, len(cfg.Backends))
 
-	// cfg.IdleTimeout will be enforced inside proxy in the next milestone.
-	log.Fatal(proxy.Serve(ln, p, cfg.ConnectTimeout, cfg.MaxRetries))
+	opts := proxy.Options{
+		ConnectTimeout: cfg.ConnectTimeout,
+		IdleTimeout:    cfg.IdleTimeout,
+		MaxRetries:     cfg.MaxRetries,
+	}
+	serveErr := make(chan error, 1)
+	go func() {
+		serveErr <- proxy.Serve(ctx, ln, p, opts)
+	}()
+
+	select {
+	case err := <-serveErr:
+		stop()
+		wg.Wait()
+		if err != nil {
+			log.Fatal(err)
+		}
+	case <-ctx.Done():
+		log.Println("signal received; shutting down gracefully")
+		wg.Wait()
+		select {
+		case err := <-serveErr:
+			if err != nil {
+				log.Printf("proxy shutdown: %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			log.Println("graceful drain timed out; exiting")
+		}
+	}
 }
