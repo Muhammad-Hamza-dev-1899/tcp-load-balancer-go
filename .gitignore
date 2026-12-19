@@ -1,4 +1,4 @@
-# Compiled binaries
+# Compiled binaries and Go build/test artifacts
 bin/
 /lb
 /backend
@@ -8,36 +8,35 @@ bin/
 *.test
 *.out
 
-# Go coverage / profiling
+# Go coverage and profiling
 coverage.*
 *.prof
 
-# Experiment outputs (regenerate with scripts; commit only final tables/plots under docs/results/)
+# Experiment raw outputs (regenerate with scripts/; commit only docs/results/)
 results/
 *.csv
 !docs/results/
 !docs/results/*.csv
 *.log
 
-# Python
+# Python caches and virtual environments
 __pycache__/
-*.pyc
-*.pyo
+*.py[cod]
 .pytest_cache/
 .venv/
 venv/
 .ipynb_checkpoints/
 
-# Secrets / local env
+# Secrets and local environment files
 .env
 .env.*
 
-# Editors & OS
+# Editors, temporary files, and OS metadata
 .vscode/
 .idea/
 *.swp
+*.tmp
+*.bak
 *~
 .DS_Store
-
-# Claude Code local settings
-.claude/settings.local.json
+Thumbs.db

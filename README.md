@@ -52,6 +52,7 @@ The controlled test backend (`internal/backend/server.go`) multiplexes probe and
 │   └── docker-compose.yml
 ├── docs/
 │   ├── results/        # Committed summary CSV tables, markdown summary, and PNG plots
+│   ├── spec.md         # Functional specification (F1-F11) and architecture constraints
 │   └── viva-notes.md   # Architecture rationale and viva preparation notes
 ├── internal/
 │   ├── backend/        # Wire protocol server
