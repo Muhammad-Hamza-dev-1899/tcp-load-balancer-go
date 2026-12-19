@@ -51,7 +51,8 @@ The controlled test backend (`internal/backend/server.go`) multiplexes probe and
 ├── deploy/
 │   └── docker-compose.yml
 ├── docs/
-│   └── results/        # Committed summary CSV tables, markdown summary, and PNG plots
+│   ├── results/        # Committed summary CSV tables, markdown summary, and PNG plots
+│   └── spec.md         # Functional specification (F1-F11) and architecture constraints
 ├── internal/
 │   ├── backend/        # Wire protocol server
 │   ├── config/         # Strict YAML loader and validator
