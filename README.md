@@ -55,7 +55,7 @@ The controlled test backend (`internal/backend/server.go`) multiplexes probe and
 │   └── docker-compose.yml
 ├── docs/
 │   ├── results/        # Committed summary CSV tables, markdown summaries, PNG plots, and packet capture
-│   ├── report/         # Technical report (HTML, PDF, DOCX), slides (HTML, PDF), architecture diagram, demo video
+│   ├── report/         # Technical report (HTML, PDF, DOCX), architecture diagram, demo video
 │   ├── EE347_Submission_1_*.pdf  # Approved scope (Submission 1)
 │   ├── scope-comparison.md       # Approved scope vs delivered system
 │   └── spec.md         # Functional specification (F1-F11) and architecture constraints
@@ -171,12 +171,11 @@ go test -race -count=3 ./...
 STEP=1 ./scripts/run_demo.sh     # waits for Enter before each part
 ```
 
-Run `bin/status -interval 500ms` and `docker logs -f lb 2>&1 | grep health` in two other terminals (part 8 replaces the `lb` container, so restart the log command there). A backup recording of a real run is in [docs/report/demo.mp4](docs/report/demo.mp4). `python3 scripts/record_demo.py` makes a new one (needs `ffmpeg` and Pillow); it first runs `docker compose down` on this project's stack.
+Run `bin/status -interval 500ms` and `docker logs -f lb 2>&1 | grep health` in two other terminals (part 8 replaces the `lb` container, so restart the log command there). A recording of a real run is in [docs/report/demo.mp4](docs/report/demo.mp4) (about 8 minutes, no sound): it pauses to explain the three terminals, every command and every result on screen. `python3 scripts/record_demo.py` makes a new one (needs `ffmpeg` and Pillow); it first runs `docker compose down` on this project's stack. Add `--render-only` to redraw the last recording, for example after editing the captions in `scripts/demo_narration.py`.
 
 ## Deliverables and Documentation
 
 - **Presentation deck (PowerPoint)**: [TCP load balancer with health checks and failover.pptx](TCP%20load%20balancer%20with%20health%20checks%20and%20failover.pptx) (45 slides with speaker notes)
-- **Summary slides**: [docs/report/slides.pdf](docs/report/slides.pdf) ([HTML](docs/report/slides.html))
 - **Technical report**: [docs/report/technical_report.pdf](docs/report/technical_report.pdf) ([DOCX](docs/report/technical_report.docx), [HTML](docs/report/technical_report.html))
 - **Approved scope (Submission 1)**: [docs/EE347_Submission_1_TCP_Load_Balancer_Muhamnmad_Hamza_+_Shunzab_Asad.pdf](docs/EE347_Submission_1_TCP_Load_Balancer_Muhamnmad_Hamza_+_Shunzab_Asad.pdf)
 - **Scope comparison and specification**: [docs/scope-comparison.md](docs/scope-comparison.md) and [docs/spec.md](docs/spec.md)
@@ -367,7 +366,7 @@ Submission 1 (Section 8.2) defined the initial plan below; during implementation
 | Member | Planned responsibilities (Submission 1) | Actual contributions |
 | --- | --- | --- |
 | Muhammad Hamza (546261) | Architecture and configuration, round-robin and least-connections selection, connection accounting, health checker and state machine, load generator, analysis scripts and plots | TCP relay engine (`internal/proxy/relay.go`: 32 KiB copy loop, `CloseWrite()` half-close, `dialWithRetries`/fail-closed, accept backoff, shared idle watchdog); YAML config loader/validator (`internal/config`, `configs/*.yaml`) and `cmd/lb` graceful drain; controlled backend (`internal/backend`, `cmd/backend`), `Dockerfile` and static-IP `deploy/docker-compose.yml`; experiment, failure-injection, leak/resource and packet-capture scripts (`scripts/run_*.sh`, `hold100_helper.py`, `s3c_helper.py`, `status_poller.py`) and Wireshark annotation (`docs/results/capture/README.md`); `docs/spec.md` and `docs/scope-comparison.md` |
-| Shunzab Asad (546167) | TCP relay engine, connect-retry and failover, status endpoint and viewer, Docker Compose and controlled backend, failure-injection scripts, Wireshark captures and analysis | Thread-safe backend pool, RR/LC selection and atomic counters (`internal/pool`); fixed-ticker active health checker (`internal/health`: `app` and `tcp_connect` probes, `fall`/`rise` hysteresis); `/status` JSON endpoint and CLI table viewer (`internal/status`, `cmd/status`); workload generator (`cmd/loadgen`: W1/W2/W3, SHA-256 verification, CSV logging); race-detector integration/unit tests (`internal/proxy/*_test.go`, `health_test.go`, `pool_test.go`) and `run_all.sh`/`common.sh`; Python analysis and plotting pipeline (`scripts/analyze*.py`); demo automation and slides (`run_demo.sh`, `record_demo.py`, `demo.mp4`, `slides.html`/PDF) |
+| Shunzab Asad (546167) | TCP relay engine, connect-retry and failover, status endpoint and viewer, Docker Compose and controlled backend, failure-injection scripts, Wireshark captures and analysis | Thread-safe backend pool, RR/LC selection and atomic counters (`internal/pool`); fixed-ticker active health checker (`internal/health`: `app` and `tcp_connect` probes, `fall`/`rise` hysteresis); `/status` JSON endpoint and CLI table viewer (`internal/status`, `cmd/status`); workload generator (`cmd/loadgen`: W1/W2/W3, SHA-256 verification, CSV logging); race-detector integration/unit tests (`internal/proxy/*_test.go`, `health_test.go`, `pool_test.go`) and `run_all.sh`/`common.sh`; Python analysis and plotting pipeline (`scripts/analyze*.py`); demo automation (`run_demo.sh`, `record_demo.py`, `demo.mp4`) |
 | Both | Design decisions, integration, cross-review, experiments, report, README and demo | Architecture and protocol design decisions, end-to-end Docker integration, cross-review of all Go packages (including `config`, `backend`, `loadgen`, and `status` unit tests) and scripts, 5-repeat experiment execution, presentation deck (`TCP load balancer with health checks and failover.pptx`), technical report, and `README.md` |
 
 ## Third-Party Components
