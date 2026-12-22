@@ -1,0 +1,56 @@
+algo,run,scenario,probe_mode,detection_time_ms,recovery_time_ms,total_requests,ok_requests,failed_requests,max_latency_ms,served_by_down_backend,note
+LC,r1,S1,app,1621.0,702.0,1061,1060,1,1052.2,0.0,
+LC,r1,S2,app,1613.0,587.0,1099,1099,0,6427.6,0.0,connect_timeout retry bridged detection window
+LC,r1,S3a,app,1586.0,669.0,1114,1114,0,6087.3,0.0,
+LC,r1,S3b,tcp_connect,,,1069,1067,2,4001.0,,control: backend stayed UP; paused traffic timed out
+LC,r1,S4,app,1581.0,653.0,157150,632,156518,2003.0,0.0,all 4 DOWN -> immediate fail-closed; backend-1 restarted alone
+LC,r2,S1,app,1571.0,865.0,1005,1004,1,1055.1,0.0,
+LC,r2,S2,app,1205.0,652.0,1099,1099,0,6414.9,0.0,connect_timeout retry bridged detection window
+LC,r2,S3a,app,1576.0,707.0,1109,1109,0,6140.0,0.0,
+LC,r2,S3b,tcp_connect,,,1067,1065,2,4002.3,,control: backend stayed UP; paused traffic timed out
+LC,r2,S4,app,1580.0,770.0,153378,668,152710,2003.0,0.0,all 4 DOWN -> immediate fail-closed; backend-1 restarted alone
+LC,r3,S1,app,1572.0,885.0,1026,1025,1,1053.8,0.0,
+LC,r3,S2,app,1571.0,1004.0,1077,1077,0,6402.1,0.0,connect_timeout retry bridged detection window
+LC,r3,S3a,app,1574.0,641.0,1098,1098,0,6146.3,0.0,
+LC,r3,S3b,tcp_connect,,,1067,1065,2,4001.7,,control: backend stayed UP; paused traffic timed out
+LC,r3,S4,app,1555.0,760.0,131067,676,130391,2002.8,0.0,all 4 DOWN -> immediate fail-closed; backend-1 restarted alone
+LC,r4,S1,app,1637.0,692.0,1065,1064,1,1051.8,0.0,
+LC,r4,S2,app,1639.0,722.0,1138,1138,0,6446.9,0.0,connect_timeout retry bridged detection window
+LC,r4,S3a,app,1596.0,253.0,1145,1145,0,6079.8,0.0,
+LC,r4,S3b,tcp_connect,,,1096,1094,2,4001.0,,control: backend stayed UP; paused traffic timed out
+LC,r4,S4,app,1676.0,834.0,135093,663,134430,2004.8,0.0,all 4 DOWN -> immediate fail-closed; backend-1 restarted alone
+LC,r5,S1,app,1570.0,738.0,1031,1030,1,1052.6,0.0,
+LC,r5,S2,app,1589.0,1022.0,1121,1121,0,6449.0,0.0,connect_timeout retry bridged detection window
+LC,r5,S3a,app,1632.0,289.0,1122,1122,0,6096.3,0.0,
+LC,r5,S3b,tcp_connect,,,1083,1082,1,4000.9,,control: backend stayed UP; paused traffic timed out
+LC,r5,S4,app,1621.0,904.0,132243,664,131579,2006.3,0.0,all 4 DOWN -> immediate fail-closed; backend-1 restarted alone
+RR,r1,S1,app,903.0,873.0,955,954,1,1053.9,0.0,
+RR,r1,S2,app,1581.0,999.0,1004,1004,0,6429.2,0.0,connect_timeout retry bridged detection window
+RR,r1,S3a,app,1621.0,727.0,763,763,0,6168.5,0.0,
+RR,r1,S3b,tcp_connect,,,632,626,6,4004.1,,control: backend stayed UP; paused traffic timed out
+RR,r1,S3c,app (idle=10s),1541.0,546.0,40,40,0,9993.0,,"active_while_down=2, idle_close=9.991s/9.993s, drain_ok=True"
+RR,r1,S4,app,1616.0,839.0,156829,664,156165,2002.2,0.0,all 4 DOWN -> immediate fail-closed; backend-1 restarted alone
+RR,r2,S1,app,1581.0,1027.0,955,954,1,1053.9,0.0,
+RR,r2,S2,app,1582.0,1035.0,1006,1006,0,6459.1,0.0,connect_timeout retry bridged detection window
+RR,r2,S3a,app,1591.0,,779,779,0,6124.1,,
+RR,r2,S3b,tcp_connect,,,624,618,6,4003.1,,control: backend stayed UP; paused traffic timed out
+RR,r2,S3c,app (idle=10s),1550.0,550.0,40,40,0,9993.0,,"active_while_down=2, idle_close=9.993s/9.993s, drain_ok=True"
+RR,r2,S4,app,1637.0,1049.0,162663,664,161999,2001.6,0.0,all 4 DOWN -> immediate fail-closed; backend-1 restarted alone
+RR,r3,S1,app,1593.0,989.0,951,950,1,1054.3,0.0,
+RR,r3,S2,app,1015.0,702.0,989,989,0,6428.9,0.0,connect_timeout retry bridged detection window
+RR,r3,S3a,app,1562.0,656.0,755,755,0,6167.1,0.0,
+RR,r3,S3b,tcp_connect,,,624,619,5,4002.5,,control: backend stayed UP; paused traffic timed out
+RR,r3,S3c,app (idle=10s),1539.0,540.0,40,40,0,9994.0,,"active_while_down=2, idle_close=9.992s/9.994s, drain_ok=True"
+RR,r3,S4,app,1028.0,1122.0,166031,628,165403,2002.8,0.0,all 4 DOWN -> immediate fail-closed; backend-1 restarted alone
+RR,r4,S1,app,1577.0,940.0,958,957,1,1053.5,0.0,
+RR,r4,S2,app,1584.0,1086.0,1010,1010,0,6458.7,0.0,connect_timeout retry bridged detection window
+RR,r4,S3a,app,1561.0,647.0,767,767,0,6098.7,0.0,
+RR,r4,S3b,tcp_connect,,,628,623,5,4003.0,,control: backend stayed UP; paused traffic timed out
+RR,r4,S3c,app (idle=10s),1528.0,533.0,40,40,0,9993.0,,"active_while_down=2, idle_close=9.992s/9.993s, drain_ok=True"
+RR,r4,S4,app,1637.0,404.0,127506,684,126822,2001.2,0.0,all 4 DOWN -> immediate fail-closed; backend-1 restarted alone
+RR,r5,S1,app,1565.0,1289.0,973,972,1,1060.6,0.0,
+RR,r5,S2,app,1602.0,1077.0,1001,1001,0,6404.3,0.0,connect_timeout retry bridged detection window
+RR,r5,S3a,app,1285.0,723.0,770,770,0,6131.1,0.0,
+RR,r5,S3b,tcp_connect,,,642,637,5,4002.3,,control: backend stayed UP; paused traffic timed out
+RR,r5,S3c,app (idle=10s),1542.0,546.0,40,40,0,9994.0,,"active_while_down=2, idle_close=9.992s/9.994s, drain_ok=True"
+RR,r5,S4,app,1575.0,724.0,151640,668,150972,2002.9,0.0,all 4 DOWN -> immediate fail-closed; backend-1 restarted alone

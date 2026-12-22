@@ -31,12 +31,18 @@ venv/
 .env
 .env.*
 
-# Editors, temporary files, and OS metadata
+# Editors, temporary files, Office locks, and OS metadata
 .vscode/
 .idea/
 *.swp
+*.swo
 *.tmp
 *.bak
 *~
+~$*
+.~lock.*
 .DS_Store
 Thumbs.db
+
+# Local study notes (not tracked on GitHub)
+docs/viva-notes.md

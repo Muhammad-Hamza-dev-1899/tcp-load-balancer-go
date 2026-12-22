@@ -1,0 +1,5 @@
+phase,samples,cpu_pct_mean,cpu_pct_max,mem_mib_mean,mem_mib_max
+"idle (4 backends UP, probing)",4,1.33,1.43,4.99,5.21
+"W1, 100 concurrent clients",11,148.87,270.24,27.32,28.92
+"W3 10 MiB echo, 4 streams",11,358.38,407.37,21.61,24.94
+idle after load,4,0.95,1.21,16.91,17.75

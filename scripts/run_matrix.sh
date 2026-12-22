@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the performance matrix across modes and workloads (3 repetitions each).
+# Run the performance matrix across modes and workloads (REPEATS repetitions each, default 5 as in the approved plan).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -11,7 +11,7 @@ source "${SCRIPT_DIR}/common.sh"
 mkdir -p results
 trap restore_cluster EXIT INT TERM
 
-REPEATS="${REPEATS:-3}"
+REPEATS="${REPEATS:-5}"
 
 run_case() {
   local mode="$1"

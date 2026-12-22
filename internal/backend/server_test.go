@@ -89,6 +89,38 @@ func TestServePingReqEchoAndErrors(t *testing.T) {
 		}
 	})
 
+	t.Run("extra_delay_slows_REQ_not_PING", func(t *testing.T) {
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		go ServeWithDelay(ln, "backend-slow", 150*time.Millisecond)
+
+		roundTrip := func(cmd string) time.Duration {
+			c, err := net.Dial("tcp4", ln.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			c.SetDeadline(time.Now().Add(2 * time.Second))
+			t0 := time.Now()
+			if _, err := c.Write([]byte(cmd)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.ReadAll(c); err != nil {
+				t.Fatal(err)
+			}
+			return time.Since(t0)
+		}
+		if d := roundTrip("REQ 10 64\n"); d < 160*time.Millisecond {
+			t.Fatalf("REQ with extra delay returned after %v, want >= 160ms", d)
+		}
+		if d := roundTrip("PING\n"); d > 100*time.Millisecond {
+			t.Fatalf("PING should not be delayed, took %v", d)
+		}
+	})
+
 	t.Run("invalid_commands_close_cleanly", func(t *testing.T) {
 		for _, cmd := range []string{"BADCMD\n", "REQ -1 10\n", "REQ 10\n", "\n"} {
 			c, err := net.Dial("tcp4", addr)

@@ -40,6 +40,7 @@ type options struct {
 	outPath     string
 	dialTimeout time.Duration
 	ioTimeout   time.Duration
+	bytes       int // reply size for W1/W2, echo payload size for W3
 }
 
 type record struct {
@@ -59,6 +60,7 @@ type summary struct {
 	workload    string
 	target      string
 	concurrency int
+	bytes       int
 	total       int
 	ok          int
 	failed      int
@@ -111,6 +113,7 @@ func main() {
 	flag.StringVar(&opts.outPath, "out", "", "CSV output path ('-' for stdout)")
 	flag.DurationVar(&opts.dialTimeout, "dial-timeout", 5*time.Second, "TCP connect timeout")
 	flag.DurationVar(&opts.ioTimeout, "io-timeout", 60*time.Second, "per-request overall I/O deadline")
+	flag.IntVar(&opts.bytes, "bytes", 0, "payload size in bytes: reply size for W1/W2 (default 4096), echo size for W3 (default 10 MiB)")
 	flag.Parse()
 
 	if err := validateOptions(&opts); err != nil {
@@ -173,6 +176,15 @@ func validateOptions(opts *options) error {
 	if opts.requests == 0 && opts.duration == 0 {
 		opts.requests = 100
 	}
+	if opts.bytes < 0 {
+		return errors.New("-bytes must be >= 0")
+	}
+	if opts.bytes == 0 {
+		opts.bytes = w12Bytes
+		if opts.workload == "W3" {
+			opts.bytes = w3Bytes
+		}
+	}
 	return nil
 }
 
@@ -180,7 +192,11 @@ func runLoad(opts options) ([]record, time.Duration, error) {
 	var w3Payload []byte
 	var w3Hash [32]byte
 	if opts.workload == "W3" {
-		w3Payload = make([]byte, w3Bytes)
+		size := opts.bytes
+		if size == 0 {
+			size = w3Bytes
+		}
+		w3Payload = make([]byte, size)
 		rng := rand.New(rand.NewSource(opts.seed))
 		if _, err := rng.Read(w3Payload); err != nil {
 			return nil, 0, err
@@ -224,7 +240,7 @@ func runLoad(opts options) ([]record, time.Duration, error) {
 				if opts.workload == "W3" {
 					rec = runW3(opts.target, opts.dialTimeout, opts.ioTimeout, w3Payload, w3Hash)
 				} else {
-					rec = runReq(opts.target, opts.dialTimeout, opts.ioTimeout, delays.nextMs(), w12Bytes)
+					rec = runReq(opts.target, opts.dialTimeout, opts.ioTimeout, delays.nextMs(), replyBytes(opts))
 				}
 				local = append(local, rec)
 			}
@@ -235,6 +251,14 @@ func runLoad(opts options) ([]record, time.Duration, error) {
 	}
 	wg.Wait()
 	return records, time.Since(start), nil
+}
+
+// replyBytes is the W1/W2 reply size; tests build options directly, so 0 means the default.
+func replyBytes(opts options) int {
+	if opts.bytes > 0 {
+		return opts.bytes
+	}
+	return w12Bytes
 }
 
 func runReq(target string, dialTimeout, ioTimeout time.Duration, delayMs, expectedBytes int) record {
@@ -452,6 +476,7 @@ func summarize(opts options, records []record, elapsed time.Duration) summary {
 		workload:    opts.workload,
 		target:      opts.target,
 		concurrency: opts.concurrency,
+		bytes:       opts.bytes,
 		total:       len(records),
 		elapsed:     elapsed,
 		perBackend:  make(map[string]int),
@@ -507,7 +532,7 @@ func printSummary(w io.Writer, s summary) {
 	rps := float64(s.ok) / secs
 	mbps := float64(s.totalBytes) / (1024 * 1024) / secs
 
-	fmt.Fprintf(w, "Mode=%s Workload=%s Target=%s Concurrency=%d\n", s.mode, s.workload, s.target, s.concurrency)
+	fmt.Fprintf(w, "Mode=%s Workload=%s Target=%s Concurrency=%d Bytes=%d\n", s.mode, s.workload, s.target, s.concurrency, s.bytes)
 	fmt.Fprintf(w, "Requests: total=%d ok=%d failed=%d success_rate=%.2f%% elapsed=%.3fs\n",
 		s.total, s.ok, s.failed, rate, secs)
 	fmt.Fprintf(w, "Throughput: %.2f req/s (%.2f MiB/s)\n", rps, mbps)

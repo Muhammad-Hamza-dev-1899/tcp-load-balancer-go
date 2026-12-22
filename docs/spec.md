@@ -12,7 +12,7 @@
 ## Compulsory Features (F1–F11)
 
 - **F1 Bidirectional TCP Relay:** Accept client on `:8080`, dial selected backend, copy bytes concurrently in both directions (2 goroutines per connection). Propagate TCP half-close cleanly using `CloseWrite()` on `*net.TCPConn`. A 10 MiB echo must match SHA-256 100%.
-- **F2 Concurrency:** Handle at least 100 simultaneous client connections cleanly with zero data races (`go test -race`).
+- **F2 Concurrency:** Handle at least 100 simultaneous client connections cleanly with zero data races (`go test -race`). Verified by `scripts/run_concurrency.sh`: 100 connections held open at once (`active=100`, LB FDs 8 → 208 → 8), plus a W1 sweep at 25 / 50 / 100 clients.
 - **F3 Round-Robin (`round_robin`):** Cycle over healthy backends only (400 sequential connections across 4 healthy backends -> `100 ± 1` each).
 - **F4 Least-Connections (`least_conn`) & Accounting:** Pick healthy backend with lowest active count (tie-break via rotating index). Increment on selection, decrement **exactly once** on any exit path. Counts must return to `0` when idle.
 - **F5 Active Health Checks:**
@@ -28,4 +28,4 @@
 - **F11 Test Tooling & Experiments:**
   - Controlled backend (`cmd/backend`) supporting `PING`, `REQ <delay_ms> <bytes>`, and `ECHO`.
   - Load generator (`cmd/loadgen`) supporting W1 (`4 KB`, `50 ms`), W2 (`80% 50 ms`, `20% 2–5 s`), W3 (`10 MiB` echo with SHA-256 verification), and per-connection CSV logs.
-  - Scripts for failure injection (`S1`, `S2`, `S3a`, `S3b`, `S3c`, `S4`), performance matrix (`D0`, `P1`, `RR`, `LC`), FD leak verification, and plotting.
+  - Scripts for failure injection (`S1`, `S2`, `S3a`, `S3b`, `S3c`, `S4`), performance matrix (`D0`, `P1`, `RR`, `LC`), concurrency sweep and 100-connection hold test, FD leak verification, and plotting. Scenario names differ from Submission 1; see the mapping in `README.md` and `docs/scope-comparison.md`.

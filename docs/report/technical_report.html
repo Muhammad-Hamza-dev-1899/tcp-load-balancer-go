@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TCP Load Balancer with Health Checks and Failover: Technical Report</title>
+<style>
+  @page { size: A4; margin: 18mm 17mm 18mm 17mm;
+    @top-left { content: "EE 347 Computer Networks – Fall 2026"; }
+    @bottom-center { content: "Page " counter(page) " of " counter(pages); } }
+  body { font-family: "Noto Serif", "DejaVu Serif", Georgia, serif; font-size: 10.5pt; line-height: 1.45; color: #1a1a1a; }
+  h1 { color: #1f3864; font-size: 23pt; line-height: 1.15; margin: 4mm 0 2mm; }
+  h2 { color: #1f3864; font-size: 15pt; border-bottom: 1px solid #c7cfdc; padding-bottom: 1.5mm; margin-top: 8mm; page-break-after: avoid; }
+  h3 { color: #2e5597; font-size: 12pt; margin-top: 5mm; page-break-after: avoid; }
+  .sub { font-size: 13pt; color: #444; margin: 0 0 3mm; }
+  .inst { color: #555; font-size: 10pt; margin: 0; }
+  hr.title { border: 0; border-top: 2px solid #1f3864; margin: 3mm 0 6mm; }
+  table { border-collapse: collapse; width: 100%; margin: 3mm 0 4mm; font-size: 9pt; page-break-inside: auto; }
+  tr { page-break-inside: avoid; }
+  th { background: #1f3864; color: #fff; text-align: left; padding: 1.6mm 2mm; font-weight: 600; }
+  td { border: 1px solid #c7cfdc; padding: 1.4mm 2mm; vertical-align: top; }
+  td.k { background: #eef1f7; font-weight: 600; width: 26%; }
+  td.n, th.n { text-align: right; white-space: nowrap; }
+  code { font-family: "DejaVu Sans Mono", monospace; font-size: 8.6pt; background: #f3f4f7; padding: 0 1px; }
+  pre { font-family: "DejaVu Sans Mono", monospace; font-size: 7.6pt; background: #f6f7f9; border: 1px solid #dde1e8; padding: 2mm; white-space: pre-wrap; page-break-inside: avoid; }
+  figure { margin: 4mm 0; text-align: center; page-break-inside: avoid; }
+  figure img { max-width: 100%; }
+  figcaption { font-style: italic; font-size: 9pt; color: #444; margin-top: 1.5mm; }
+  .note { background: #fff8e6; border-left: 3px solid #d69e2e; padding: 2mm 3mm; font-size: 9.5pt; }
+  table.contrib { font-size: 8.2pt; line-height: 1.35; }
+  table.contrib code { font-size: 7.8pt; }
+  ol.refs li { margin-bottom: 1.5mm; }
+  .pb { page-break-before: always; }
+</style>
+</head>
+<body>
+
+<p class="inst">National University of Sciences &amp; Technology (NUST) – School of Electrical Engineering and Computer Science (SEECS)</p>
+<p class="inst">EE 347: Computer Networks – BSCS-15 (B) – Fall 2026</p>
+<h1>TCP Load Balancer with Health Checks and Failover</h1>
+<p class="sub">Semester Project – Submission 2: Final Technical Report</p>
+<hr class="title">
+
+<table>
+<tr><td class="k">Project title</td><td>TCP Load Balancer with Health Checks and Failover</td></tr>
+<tr><td class="k">Course / section</td><td>EE 347: Computer Networks, BSCS-15 (B), Fall 2026</td></tr>
+<tr><td class="k">Instructors</td><td>Asst Prof Mobeena Shahzad, Syed Muhammad Ali Musa</td></tr>
+<tr><td class="k">Group members</td><td>Shunzab Asad – Reg. No. 00000546167<br>Muhammad Hamza – Reg. No. 00000546261</td></tr>
+<tr><td class="k">Repository</td><td><code>github.com/Muhammad-Hamza-dev-1899/3rd_Semester_CN_Project_TCP_Load_Balancer_and_Health_Checker</code></td></tr>
+<tr><td class="k">Approved scope</td><td>Submission 1 (26 October 2026), included as <code>docs/EE347_Submission_1_*.pdf</code></td></tr>
+</table>
+
+<p><b>Summary.</b> We built a Layer 4 TCP load balancer in Go. It accepts client connections on one port, opens a separate TCP connection to one of four backends chosen by round-robin or least-connections, and relays bytes in both directions, including correct half-close. An active health checker probes every backend every 500 ms with an application-level <code>PING</code>/<code>PONG</code> exchange and removes a backend after three consecutive failures. New connections fail over to the remaining healthy backends, and when no backend is healthy the balancer fails closed. A JSON status endpoint reports health, active connections, totals and byte counters. We evaluated the system in a Docker testbed against direct access to a backend: 100 simultaneous connections, a concurrency sweep, payload integrity from 1 KiB to 10 MiB, a slow-backend scenario, crash / unreachable / frozen-process failures under both algorithms, a file-descriptor leak check, CPU and memory, and a packet capture. All eleven compulsory features in the approved scope are delivered, and the measured detection time (1.4–1.7 s) is within the 2 s objective.</p>
+
+<h2>1. Problem and Objectives</h2>
+<p>A service on one server is a single point of failure and is limited to one machine's capacity. Replicating it across several servers needs one stable entry point that spreads new connections across the replicas and stops sending connections to a replica that has failed. Without health checking, a dead server keeps receiving its share of connections and clients see errors.</p>
+<p>The intended users are administrators of small TCP services who need one entry point in front of several identical backends. The networking challenges are: relaying two independent TCP connections per client, including half-close; updating shared counters and health state from many concurrent connections without races; telling apart refused, timed-out and frozen backends; choosing probe parameters that detect failures fast without false alarms; defining what happens to connections that are already established when a backend fails; and making sure stuck connections cannot leak sockets.</p>
+<p>The measurable objectives approved in Submission 1, and the results, are:</p>
+<table>
+<tr><th>ID</th><th>Objective</th><th>Result</th></tr>
+<tr><td>O1</td><td>100 % SHA-256 match, payloads 1 KB–10 MB</td><td>Met: 1,120 echoes at 1 KiB / 64 KiB / 1 MiB / 10 MiB plus 80 W3 matrix echoes, 0 mismatches</td></tr>
+<tr><td>O2</td><td>≥ 100 simultaneous clients, no unexpected failures</td><td>Met: 100 connections open at once (25 per backend), 100 / 100 correct; 0 failures in 60 sweep runs</td></tr>
+<tr><td>O3</td><td>RR per-backend counts differ by ≤ 1</td><td>Met: 400 sequential requests → 100 / 100 / 100 / 100</td></tr>
+<tr><td>O4</td><td>LC picks minimum active; counters return to 0</td><td>Met: unit tests; <code>active = 0</code> after every run</td></tr>
+<tr><td>O5</td><td>Detection ≤ 2 s (worst case ≈ 1.8 s)</td><td>Met: mean 1.44–1.60 s, maximum 1.68 s over 45 failure runs</td></tr>
+<tr><td>O6</td><td>≥ 99 % new-connection success during detection</td><td>Met: crash 99.9 %, unreachable 100 %, frozen 100 %</td></tr>
+<tr><td>O7</td><td>Re-admitted after <code>rise</code> = 2</td><td>Met: recovery 0.51–1.02 s mean</td></tr>
+<tr><td>O8</td><td>Existing-connection outcome defined and measured</td><td>Met: 1 in-flight request lost per crash run; frozen connections closed by idle timeout at 9.99 s or drained after unpause</td></tr>
+<tr><td>O9</td><td>No FD / counter leaks</td><td>Met: LB FDs 8 → 64 → 8 (leak check) and 8 → 208 → 8 (100 connections)</td></tr>
+<tr><td>O10</td><td>Proxy overhead vs direct access</td><td>Met: W1 p50 +1.1–1.3 ms; 10 MiB echo p50 +5.4 ms, throughput −32 %</td></tr>
+</table>
+
+<h2>2. Approved Scope</h2>
+<p>The compulsory features F1–F11 from Submission 1 (Section 4.1) are all implemented:</p>
+<table>
+<tr><th>ID</th><th>Feature</th><th>Where</th></tr>
+<tr><td>F1</td><td>Bidirectional relay, FIN propagated with <code>CloseWrite</code>, 10 MB SHA-256 echo</td><td><code>internal/proxy/relay.go</code></td></tr>
+<tr><td>F2</td><td>One goroutine pair per connection, 100 simultaneous clients</td><td><code>internal/proxy</code>; Section 7.2</td></tr>
+<tr><td>F3</td><td>Round-robin over healthy backends (400 sequential → 100 ± 1 each)</td><td><code>internal/pool/pool.go</code></td></tr>
+<tr><td>F4</td><td>Least-connections with exactly-once decrement</td><td><code>internal/pool/pool.go</code></td></tr>
+<tr><td>F5</td><td>Fixed-period app-level probes, <code>fall</code>/<code>rise</code>, timestamped state log</td><td><code>internal/health/health.go</code></td></tr>
+<tr><td>F6</td><td>Failover, ≤ 2 retries before forwarding, no replay, fail closed</td><td><code>internal/proxy/relay.go</code></td></tr>
+<tr><td>F7</td><td>Connect, idle and probe timeouts; no leaks</td><td><code>internal/proxy/relay.go</code>, <code>internal/config</code></td></tr>
+<tr><td>F8</td><td>Existing connections not migrated, replayed or force-closed</td><td><code>internal/proxy</code>, <code>internal/health</code></td></tr>
+<tr><td>F9</td><td><code>GET /status</code> JSON and CLI table</td><td><code>internal/status</code>, <code>cmd/status</code></td></tr>
+<tr><td>F10</td><td>YAML configuration, invalid config rejected</td><td><code>internal/config/config.go</code></td></tr>
+<tr><td>F11</td><td>Controlled backend, load generator, experiment and analysis scripts</td><td><code>cmd/backend</code>, <code>cmd/loadgen</code>, <code>scripts/</code></td></tr>
+</table>
+<p><b>Assumptions and exclusions</b> are unchanged from Submission 1: one load-balancer node, stateless identical backends, IPv4 only, all components on one host; no HTTP routing, TLS, sticky sessions, UDP, load-balancer redundancy, connection migration or DoS protection. The two optional extensions (weighted balancing, connection limits with backpressure) were not implemented.</p>
+<p><b>Changes from the approved plan.</b> The failure scenarios were renumbered during implementation (mapping in Section 6.3). Two additions go beyond the scope: <code>probe_mode: tcp_connect</code> as a selectable option (the plan needed it once as a control run), and a 3 s drain period on <code>SIGTERM</code>. The full feature-by-feature comparison is in <code>docs/scope-comparison.md</code>.</p>
+
+<h2>3. Background</h2>
+<h3>3.1 TCP and what it means for a proxy (RFC 9293)</h3>
+<p>TCP provides a reliable, ordered, full-duplex byte stream between exactly two endpoints [1]. A Layer 4 proxy therefore cannot hand an established connection to another server: it terminates the client's connection itself and opens a second connection to the backend. Three consequences shaped the design. First, if a backend fails mid-connection, that connection cannot be resumed elsewhere, so we never replay data. Second, the client's handshake completes with the proxy, not the backend, so connect time alone does not measure the backend; we also report time-to-first-byte and completion time. Third, FIN closes only one direction, so the relay must pass a FIN on as a write-side shutdown without cutting off data still flowing the other way.</p>
+<p>RFC 9293 also explains the three failure signatures we test: a crashed process answers a SYN with RST ("connection refused"); an unreachable host gives no answer, so the attempt ends only at a timeout; and a frozen application whose kernel is still running completes the handshake from the listen backlog but never replies. A connect-only health check cannot detect the third case.</p>
+<h3>3.2 HAProxy in TCP mode</h3>
+<p>HAProxy's <code>mode tcp</code> is a comparable Layer 4 proxy [2]. We adopted its two scheduling algorithms (<code>balance roundrobin</code> and <code>leastconn</code>) and its health-check model: probe every <code>inter</code>, bound each probe by <code>timeout check</code>, mark a server down after <code>fall</code> consecutive failures and up after <code>rise</code> successes. The hysteresis stops one lost probe from removing a healthy server. HAProxy also supports send/expect checks because a bare connect proves only that something is listening; our <code>PING</code>/<code>PONG</code> probe applies the same idea.</p>
+<h3>3.3 AWS Network Load Balancer</h3>
+<p>The AWS NLB routes only to healthy targets and documents its behaviour for existing connections [3]. We adopted both ideas. We differ on purpose in two ways: NLB's minimum 5 s interval gives roughly 10 s detection, while our testbed probes every 500 ms; and NLB fails open (routes to all targets) when every target is unhealthy, while we fail closed, so failures stay visible and measurable.</p>
+<h3>3.4 Go networking primitives</h3>
+<p>Go's <code>net</code> package provides <code>Listen</code>/<code>Accept</code>, <code>DialTimeout</code>, <code>TCPConn.CloseWrite</code> and per-connection deadlines, and the runtime schedules one lightweight goroutine per connection over non-blocking sockets [4]. One caveat shaped the relay: on Linux, <code>io.Copy</code> between two TCP sockets uses <code>splice(2)</code> [6], which moves data inside the kernel and hides it from user-space byte counters and idle timers. The race detector [5] was used on every test run.</p>
+
+<h2>4. Architecture and Protocol Design</h2>
+<figure><img src="architecture.png" alt="Architecture diagram">
+<figcaption>Figure 1. Architecture. Solid: data path (one backend connection per client connection). Dashed: health probes every 500 ms. Dotted: internal state updates.</figcaption></figure>
+<table>
+<tr><th>Link</th><th>Protocol / port</th><th>Purpose</th></tr>
+<tr><td>Client → LB</td><td>TCP :8080</td><td>Client connection; handshake completes with the LB</td></tr>
+<tr><td>LB → backend</td><td>TCP :8091–8094</td><td>New connection per client connection, opened after a backend is selected</td></tr>
+<tr><td>Health checker → backend</td><td>TCP, every 500 ms</td><td>Connect, send <code>PING\n</code>, expect <code>PONG &lt;id&gt;\n</code> within 300 ms, close</td></tr>
+<tr><td>Operator → status</td><td>HTTP over TCP :9090</td><td><code>GET /status</code> JSON</td></tr>
+</table>
+<h3>4.1 Connection flow</h3>
+<ol>
+<li>The listener accepts a client connection and starts a handler goroutine.</li>
+<li>The pool selects a healthy backend (round-robin, or least active connections with a rotating tie-break) and increments its active count, both under one mutex.</li>
+<li>The handler dials the backend with <code>connect_timeout</code> (1 s). If the dial fails, the count is released and another untried healthy backend is chosen, at most <code>max_retries</code> (2) times. No client byte has been read yet, so a retry is invisible to the client. If no healthy backend remains, the client socket is closed at once (fail closed).</li>
+<li>Two goroutines copy client→backend and backend→client through 32 KiB buffers. On EOF, a goroutine calls <code>CloseWrite</code> on the other socket (FIN in one direction only). On any other error, both sockets are closed.</li>
+<li>One watchdog per connection closes both sockets if no byte has moved in either direction for <code>idle_timeout</code>.</li>
+<li>When the relay ends, the active count is decremented exactly once and the bytes are added to the backend's totals.</li>
+</ol>
+<h3>4.2 Health-check state machine</h3>
+<p>Each backend starts <code>DOWN</code>. One goroutine per backend probes on a fixed <code>time.Ticker</code> period (<code>inter</code> = 500 ms). A single 300 ms deadline covers the dial, the <code>PING</code> write and the <code>PONG</code> read. A failure increments a failure streak and resets the success streak, and vice versa. <code>fall</code> = 3 consecutive failures mark an UP backend DOWN; <code>rise</code> = 2 successes mark a DOWN backend UP. Every transition is logged with a UTC millisecond timestamp. Because the period is fixed rather than measured from the end of the last probe, a timed-out probe does not push the next one later, and the worst-case detection time stays at fall × inter + timeout = 1.8 s.</p>
+<h3>4.3 Wire protocol of the controlled backend</h3>
+<table>
+<tr><th>Client sends</th><th>Backend reply</th><th>Used for</th></tr>
+<tr><td><code>PING\n</code></td><td><code>PONG &lt;id&gt;\n</code>, close</td><td>Health probe</td></tr>
+<tr><td><code>REQ &lt;delay_ms&gt; &lt;bytes&gt;\n</code></td><td>Wait <code>delay_ms</code> (+ optional <code>-extra-delay</code>), send <code>&lt;id&gt;\n</code> and <code>bytes</code> zero bytes, close</td><td>W1, W2, slow-backend run</td></tr>
+<tr><td><code>ECHO\n&lt;payload&gt;</code></td><td><code>&lt;id&gt;\n</code>, echo everything until the client's FIN</td><td>W3 integrity and half-close</td></tr>
+</table>
+<h3>4.4 Failure behaviour</h3>
+<table>
+<tr><th>Event</th><th>How it is detected</th><th>System behaviour</th></tr>
+<tr><td>Backend process crashes / container killed</td><td>Probes refused (RST), then time out once the container's IP is gone</td><td>DOWN after 3 failed probes; its open connections end with EOF/RST; new connections go elsewhere; no replay</td></tr>
+<tr><td>Backend unreachable (network disconnected)</td><td>Probes and dials time out</td><td>DOWN after 3 timeouts; dials during the detection window retry elsewhere after up to 1 s</td></tr>
+<tr><td>Application frozen, kernel running (<code>docker pause</code>)</td><td>Connect succeeds but <code>PONG</code> never arrives</td><td>DOWN after 3 probes; a connect-only probe keeps it UP (control run)</td></tr>
+<tr><td>Backend returns</td><td>2 successful probes</td><td>UP; eligible for new connections; existing ones not rebalanced</td></tr>
+<tr><td>All backends DOWN</td><td>Selection finds no healthy backend</td><td>Client connection closed immediately (RST) and logged</td></tr>
+<tr><td>Connection idle beyond <code>idle_timeout</code></td><td>Shared watchdog</td><td>Both sockets closed; counter decremented</td></tr>
+</table>
+
+<h2>5. Implementation</h2>
+<p>The system is about 3,600 lines of Go (half of it tests) plus Python and shell scripts for experiments. The only external Go dependency is <code>gopkg.in/yaml.v3</code>, used to parse the configuration text.</p>
+<table>
+<tr><th>Package</th><th>Responsibility and key decisions</th></tr>
+<tr><td><code>internal/proxy</code></td><td><code>Serve</code> accepts connections, backing off 5 ms → 200 ms on temporary accept errors (such as running out of file descriptors) instead of exiting. <code>dialWithRetries</code>/<code>dialOne</code> pick untried healthy backends; <code>dialOne</code> releases the backend itself on failure, so ownership is never ambiguous and the active count cannot leak. <code>Relay</code> uses an explicit 32 KiB read/write loop rather than <code>io.Copy</code>, so byte counters update live and one shared, monotonic last-activity timestamp drives the idle watchdog. Per-direction read deadlines were rejected: they cut off long one-way transfers and do not bound a blocked <code>Write</code>.</td></tr>
+<tr><td><code>internal/pool</code></td><td>Backend state. Selection and the active-count increment happen under one mutex, so two simultaneous connections cannot both see the same "least loaded" backend. Individual counters (active, total, bytes, health, last change) are atomics, so <code>/status</code> reads them without blocking connection dispatch. <code>AcquireExcluding</code> skips backends already tried for this connection; without it, least-connections would keep choosing a dead backend whose count is 0.</td></tr>
+<tr><td><code>internal/health</code></td><td>One goroutine per backend on a fixed ticker. <code>app</code> mode sends <code>PING</code> and requires <code>PONG</code>; <code>tcp_connect</code> mode stops after the handshake. A DOWN transition does not close existing connections (F8).</td></tr>
+<tr><td><code>internal/config</code></td><td>Strict YAML decoding with <code>KnownFields(true)</code>, so a typo such as <code>algoritm:</code> is an error instead of a silent default. Validation collects every error, including <code>health.timeout &lt; health.inter</code> and unique backend addresses.</td></tr>
+<tr><td><code>internal/status</code>, <code>cmd/status</code></td><td><code>GET /status</code> JSON per backend: address, health, state, last change, active, total, bytes in/out. The CLI prints it as an aligned table, once or every N seconds.</td></tr>
+<tr><td><code>cmd/lb</code></td><td>Loads the config, starts the health checker, proxy and status server. On <code>SIGINT</code>/<code>SIGTERM</code> it stops accepting and drains connections for up to 3 s.</td></tr>
+<tr><td><code>internal/backend</code>, <code>cmd/backend</code></td><td>Controlled test server (Section 4.3). <code>-extra-delay</code> makes one backend slower for the changed-load scenario.</td></tr>
+<tr><td><code>cmd/loadgen</code></td><td>Workloads W1 (4 KB reply, 50 ms), W2 (80 % 50 ms, 20 % 2–5 s, fixed seed), W3 (echo with SHA-256), payload size set by <code>-bytes</code>. Writes one CSV row per connection (connect time, TTFB, completion time, backend id, bytes, outcome). A reply counts as successful only if the byte count (and for W3 the SHA-256) matches, because a killed backend's FIN looks like a normal EOF.</td></tr>
+<tr><td><code>scripts/</code></td><td>Failure injection, performance matrix, concurrency sweep, changed load, payload sizes, leak check, resource sampling, packet capture, and analysis into <code>docs/results/</code>. <code>run_all.sh</code> reproduces everything.</td></tr>
+</table>
+<p><b>Testing.</b> Unit and integration tests cover the relay (10 MiB SHA-256 echo, half-close), round-robin and least-connections distribution, retry and fail-closed paths, the idle watchdog (an idle connection, a long one-way stream that must survive, and a blocked write that must time out), goroutine counts returning to baseline, detection within the 1.8 s budget, config validation, the backend protocol and the status output. All tests pass under <code>go test -race</code>.</p>
+
+<h2>6. Test Environment and Methods</h2>
+<h3>6.1 Testbed</h3>
+<table>
+<tr><td class="k">Host</td><td>Laptop, 13th Gen Intel Core i5-13420H (12 logical CPUs), 14 GiB RAM, Ubuntu 26.04.1 LTS, Linux 7.0. The load generator, LB and backends share this one machine.</td></tr>
+<tr><td class="k">Software</td><td>Go 1.26.8, Docker 29.1.3, Docker Compose v5.8.1, Python 3 with pandas 3.0 and Matplotlib 3.10, Wireshark <code>dumpcap</code> / <code>tcpdump</code></td></tr>
+<tr><td class="k">Topology</td><td>One user-defined bridge network <code>172.30.0.0/24</code>: LB at <code>.10</code>, backends at <code>.11</code>–<code>.14</code>, load generator as a container on the same bridge. Static IPs, because Docker's DNS drops a killed or disconnected container's name, which would turn a network fault into an instant DNS error.</td></tr>
+<tr><td class="k">LB configuration</td><td><code>inter</code> 500 ms, <code>timeout</code> 300 ms, <code>fall</code> 3, <code>rise</code> 2, <code>connect_timeout</code> 1 s, <code>idle_timeout</code> 60 s (10 s in S3c), <code>max_retries</code> 2</td></tr>
+</table>
+<h3>6.2 Baseline and configurations</h3>
+<p>The baseline is <b>D0</b>, direct access to one backend with no load balancer. <b>P1</b> is the LB with one backend, which isolates the cost of the proxy itself. <b>RR</b> and <b>LC</b> are the LB with four backends under round-robin and least-connections. Every configuration was run 5 times, as planned; tables report the mean, and the standard deviation where it matters.</p>
+<h3>6.3 Scenarios</h3>
+<table>
+<tr><th>Scenario (this report)</th><th>Submission 1 name</th><th>Procedure</th></tr>
+<tr><td>Normal operation: matrix</td><td>S1</td><td>D0/P1/RR/LC on W1 (16 clients, 400 requests), RR/LC on W2 (20 clients, 120 requests), D0/P1 on W3 (2 streams, 8 × 10 MiB); 400 sequential RR requests</td></tr>
+<tr><td>Normal operation: concurrency</td><td>S1, O2</td><td>W1 at 25, 50, 100 clients for D0/P1/RR/LC; 100 connections opened at one barrier and held 3 s while sampling <code>/status</code> and <code>/proc/1/fd</code></td></tr>
+<tr><td>Changed load</td><td>S2</td><td>W2 with <code>/status</code> sampled every 200 ms; backend-4 slowed by +200 ms per request, W1 at 20 clients, RR vs LC</td></tr>
+<tr><td>Payload sizes</td><td>O1</td><td>W3 echo at 1 KiB, 64 KiB, 1 MiB, 10 MiB (D0 vs P1), W1 replies of 1, 16, 64 KiB</td></tr>
+<tr><td>Failure S1: crash</td><td>S3a</td><td>W1 load at 4 clients; <code>docker kill backend-2</code> at 3 s, <code>docker start</code> at 8 s</td></tr>
+<tr><td>Failure S2: unreachable</td><td>S3b</td><td><code>docker network disconnect</code> at 3 s, reconnect at 9 s</td></tr>
+<tr><td>Failure S3a: frozen</td><td>S3c</td><td><code>docker pause</code> at 3 s, unpause at 9 s, app probe</td></tr>
+<tr><td>Failure S3b: control</td><td>S3c control</td><td>Same pause with <code>probe_mode: tcp_connect</code></td></tr>
+<tr><td>Failure S3c: existing connections</td><td>F8 / O8</td><td>Two idle ECHO connections on backend-2 while it is paused; <code>idle_timeout</code> 10 s; then a drain test with unpause before the timeout</td></tr>
+<tr><td>Failure S4: all down</td><td>S4</td><td>Kill all four backends, restart backend-1 alone after 5 s, the rest 3 s later</td></tr>
+<tr><td>Leak, resources, capture</td><td>O9, resource metric, Figure E</td><td><code>/proc/1/fd</code> before/during/after load; <code>docker stats</code> idle / 100 clients / W3; <code>dumpcap</code> on the bridge</td></tr>
+</table>
+<p>Failure scenarios S1–S4 were run 5 times under RR and 5 times under LC; S3c (independent of the algorithm) 5 times under RR.</p>
+<h3>6.4 Metrics</h3>
+<p><b>Detection time</b> is the LB's DOWN log timestamp minus the timestamp logged just before the fault command. <b>Recovery time</b> is the UP timestamp minus the restart command. Per connection, the load generator records connect time, time-to-first-byte, completion latency, backend id, bytes and outcome. From these we compute success rate, p50/p95/p99 latency, throughput, per-backend counts and their coefficient of variation. <b>Correctness checks:</b> exact byte count and SHA-256; RR counts within ±1; no request served by a backend between its DOWN and UP log entries; counters at 0 and descriptors back to baseline after every run.</p>
+
+<h2 class="pb">7. Results and Analysis</h2>
+<p>All tables are means over 5 runs unless stated. Raw per-connection CSVs are in <code>results/</code> (regenerated by the scripts); summary tables and plots are in <code>docs/results/</code>.</p>
+
+<h3>7.1 Normal operation and proxy overhead (baseline comparison)</h3>
+<table>
+<tr><th>Mode</th><th>Workload</th><th class="n">OK / total</th><th class="n">req/s</th><th class="n">MiB/s</th><th class="n">p50 ms</th><th class="n">p95 ms</th><th class="n">p99 ms</th></tr>
+<tr><td>D0</td><td>W1</td><td class="n">2000 / 2000</td><td class="n">304.9</td><td class="n">1.20</td><td class="n">52.05</td><td class="n">54.00</td><td class="n">54.80</td></tr>
+<tr><td>P1</td><td>W1</td><td class="n">2000 / 2000</td><td class="n">296.3</td><td class="n">1.16</td><td class="n">53.39</td><td class="n">56.21</td><td class="n">59.89</td></tr>
+<tr><td>RR</td><td>W1</td><td class="n">2000 / 2000</td><td class="n">296.3</td><td class="n">1.16</td><td class="n">53.20</td><td class="n">56.82</td><td class="n">58.80</td></tr>
+<tr><td>LC</td><td>W1</td><td class="n">2000 / 2000</td><td class="n">297.2</td><td class="n">1.17</td><td class="n">53.15</td><td class="n">56.22</td><td class="n">57.82</td></tr>
+<tr><td>RR</td><td>W2</td><td class="n">600 / 600</td><td class="n">17.3</td><td class="n">0.07</td><td class="n">53.78</td><td class="n">3841.7</td><td class="n">4888.2</td></tr>
+<tr><td>LC</td><td>W2</td><td class="n">600 / 600</td><td class="n">17.3</td><td class="n">0.07</td><td class="n">53.66</td><td class="n">3841.3</td><td class="n">4889.2</td></tr>
+<tr><td>D0</td><td>W3 10 MiB</td><td class="n">40 / 40</td><td class="n">162.6</td><td class="n">3252</td><td class="n">11.86</td><td class="n">14.17</td><td class="n">14.56</td></tr>
+<tr><td>P1</td><td>W3 10 MiB</td><td class="n">40 / 40</td><td class="n">110.7</td><td class="n">2215</td><td class="n">17.25</td><td class="n">22.30</td><td class="n">22.82</td></tr>
+</table>
+<figure><img src="../results/latency_by_mode.png" alt=""><figcaption>Figure 2. W1 latency by mode, and W3 direct vs proxy.</figcaption></figure>
+<p><b>Analysis.</b> For short request-response traffic the proxy costs about 1.1–1.3 ms at the median: one extra TCP handshake (LB → backend) and one extra copy hop. For bulk transfer the cost is larger: a 10 MiB echo takes 5.4 ms longer and throughput drops by 32 %, because every byte is copied through user space twice (once per direction) in 32 KiB chunks, instead of travelling directly between the two kernels. This is the price of the explicit copy loop that gives live byte counters and a correct shared idle timer (Section 5). RR and LC are indistinguishable on uniform W1, as Submission 1 predicted. 400 sequential RR requests split exactly 100 / 100 / 100 / 100 (O3).</p>
+
+<h3>7.2 Concurrency: 100 simultaneous connections</h3>
+<table>
+<tr><th>Mode</th><th class="n">OK</th><th>Peak active (per backend)</th><th class="n">LB FDs before / peak / after</th><th class="n">Active after</th><th class="n">Connect window</th></tr>
+<tr><td>RR</td><td class="n">100 / 100</td><td>100 (25 / 25 / 25 / 25)</td><td class="n">8 / 208 / 8</td><td class="n">0</td><td class="n">7 ms</td></tr>
+<tr><td>LC</td><td class="n">100 / 100</td><td>100 (25 / 25 / 25 / 25)</td><td class="n">8 / 208 / 8</td><td class="n">0</td><td class="n">18 ms</td></tr>
+</table>
+<p>The peak of 208 descriptors is the idle 8 plus exactly two sockets per relayed connection. Both counters return to baseline, so nothing leaks at 100 connections (F2, O2, O9).</p>
+<table>
+<tr><th>Clients</th><th class="n">D0 req/s</th><th class="n">RR req/s</th><th class="n">LC req/s</th><th class="n">P1 req/s</th><th class="n">D0 p99</th><th class="n">RR p99</th><th class="n">LC p99</th><th class="n">P1 p99</th></tr>
+<tr><td>25</td><td class="n">482</td><td class="n">476</td><td class="n">478</td><td class="n">476</td><td class="n">53.5</td><td class="n">59.0</td><td class="n">60.2</td><td class="n">58.1</td></tr>
+<tr><td>50</td><td class="n">969</td><td class="n">914</td><td class="n">922</td><td class="n">915</td><td class="n">53.0</td><td class="n">64.7</td><td class="n">61.2</td><td class="n">63.4</td></tr>
+<tr><td>100</td><td class="n">1852</td><td class="n">1727</td><td class="n">1696</td><td class="n">1684</td><td class="n">60.8</td><td class="n">70.2</td><td class="n">73.7</td><td class="n">73.8</td></tr>
+</table>
+<figure><img src="../results/latency_vs_concurrency.png" alt=""><figcaption>Figure 3. W1 p99 latency and throughput at 25 / 50 / 100 clients (400 requests per run, 5 runs).</figcaption></figure>
+<p><b>Analysis.</b> All 60 runs completed 400 / 400 requests. Throughput grows almost linearly with clients because the 50 ms service time is the bottleneck (the ceiling is clients / 0.05 s). The median stays within 1.7 ms of direct access at every level, but the tail grows: at 100 clients the proxied p99 is 9–13 ms above direct access and throughput is 7–9 % lower. The load generator, LB and backends share one CPU, and each proxied connection adds two sockets and two goroutines, so bursts of connection setup queue briefly for the CPU (see 7.7).</p>
+
+<h3>7.3 Changed load: variable durations and one slow backend</h3>
+<table>
+<tr><th>Experiment</th><th>Mode</th><th class="n">req/s</th><th class="n">mean ms</th><th class="n">p50 ms</th><th class="n">p95 ms</th><th>Requests per backend (1 / 2 / 3 / 4)</th><th class="n">Active spread</th></tr>
+<tr><td>W2, equal backends</td><td>RR</td><td class="n">17.30</td><td class="n">712.0</td><td class="n">53.2</td><td class="n">3840.6</td><td>30 / 30 / 30 / 30</td><td class="n">2.85</td></tr>
+<tr><td>W2, equal backends</td><td>LC</td><td class="n">17.31</td><td class="n">712.3</td><td class="n">53.4</td><td class="n">3840.8</td><td>28.2 / 32.4 / 29.6 / 29.8</td><td class="n">1.10</td></tr>
+<tr><td>W1, backend-4 +200 ms</td><td>RR</td><td class="n">180.9</td><td class="n">102.7</td><td class="n">52.9</td><td class="n">253.2</td><td>100 / 100 / 100 / 100</td><td class="n">9.53</td></tr>
+<tr><td>W1, backend-4 +200 ms</td><td>LC</td><td class="n">261.9</td><td class="n">67.9</td><td class="n">52.4</td><td class="n">252.1</td><td>122.0 / 124.4 / 123.2 / <b>30.4</b></td><td class="n">0.97</td></tr>
+</table>
+<p>"Active spread" is the mean, over all <code>/status</code> samples taken every 200 ms during load, of (most active backend − least active backend).</p>
+<figure><img src="../results/w2_active_timeline.png" alt=""><figcaption>Figure 4. Active connections per backend over time under W2 (planned Figure C).</figcaption></figure>
+<figure><img src="../results/slow_backend.png" alt=""><figcaption>Figure 5. One backend slowed by 200 ms: where requests went, and latency.</figcaption></figure>
+<p><b>Analysis.</b> With one slow backend, least-connections is clearly better. Requests to backend-4 last longer, so its active count stays higher and LC sends it only 7.6 % of requests instead of RR's fixed 25 %. Throughput rises 45 % (181 → 262 req/s) and mean latency falls 34 % (103 → 68 ms). The p95 does not improve, because 7.6 % of requests still go to the slow backend, more than the 5 % that p95 ignores.</p>
+<p>On W2 with equal backends, both algorithms give the same latency distribution. The backend serves every connection in its own goroutine, so a fast request never waits behind a slow one, and the percentiles simply reproduce the 80/20 delay mix. The difference shows in the load: LC keeps the active connections nearly level (spread 1.10, never more than 5 on one backend), while RR lets them drift between 2 and 8 (spread 2.85). LC achieves this by deliberately serving unequal request counts (coefficient of variation 15.5 % vs 0 % for RR). On a backend with a fixed worker pool, where requests queue, this levelling would turn into lower latency.</p>
+
+<h3>7.4 Payload sizes and integrity</h3>
+<table>
+<tr><th>Echo size</th><th class="n">Echoes (D0 + P1)</th><th class="n">SHA-256 mismatches</th><th class="n">D0 p50 ms</th><th class="n">P1 p50 ms</th><th class="n">D0 MiB/s</th><th class="n">P1 MiB/s</th></tr>
+<tr><td>1 KiB</td><td class="n">400</td><td class="n">0</td><td class="n">0.52</td><td class="n">1.46</td><td class="n">10.4</td><td class="n">3.6</td></tr>
+<tr><td>64 KiB</td><td class="n">400</td><td class="n">0</td><td class="n">1.31</td><td class="n">1.59</td><td class="n">221</td><td class="n">205</td></tr>
+<tr><td>1 MiB</td><td class="n">160</td><td class="n">0</td><td class="n">2.55</td><td class="n">4.03</td><td class="n">1665</td><td class="n">1228</td></tr>
+<tr><td>10 MiB</td><td class="n">160</td><td class="n">0</td><td class="n">12.90</td><td class="n">19.99</td><td class="n">3015</td><td class="n">2034</td></tr>
+</table>
+<p>W1 replies of 1, 16 and 64 KiB through RR: 6,000 / 6,000 correct, p50 52.5–53.1 ms. <b>Analysis.</b> Every echo matched (O1). For small payloads the proxy's cost is the extra connection setup (+0.9 ms at 1 KiB); for large ones it is the user-space copy (+7 ms at 10 MiB).</p>
+<figure><img src="../results/payload_sizes.png" alt=""><figcaption>Figure 6. Echo latency and throughput by payload size.</figcaption></figure>
+
+<h3>7.5 Failure detection, failover and recovery</h3>
+<table>
+<tr><th>Scenario</th><th>Algo</th><th class="n">Detection ms (mean ± std, max)</th><th class="n">Recovery ms</th><th class="n">OK / total</th><th class="n">Served by DOWN backend</th></tr>
+<tr><td rowspan="2">S1 crash (<code>kill</code>)</td><td>RR</td><td class="n">1444 ± 303, 1593</td><td class="n">1024</td><td class="n">4787 / 4792</td><td class="n">0</td></tr>
+<tr><td>LC</td><td class="n">1594 ± 32, 1637</td><td class="n">776</td><td class="n">5183 / 5188</td><td class="n">0</td></tr>
+<tr><td rowspan="2">S2 unreachable (<code>network disconnect</code>)</td><td>RR</td><td class="n">1473 ± 256, 1602</td><td class="n">980</td><td class="n">5010 / 5010</td><td class="n">0</td></tr>
+<tr><td>LC</td><td class="n">1523 ± 180, 1639</td><td class="n">797</td><td class="n">5534 / 5534</td><td class="n">0</td></tr>
+<tr><td rowspan="2">S3a frozen (<code>pause</code>, app probe)</td><td>RR</td><td class="n">1524 ± 136, 1621</td><td class="n">688</td><td class="n">3834 / 3834</td><td class="n">0</td></tr>
+<tr><td>LC</td><td class="n">1593 ± 24, 1632</td><td class="n">512</td><td class="n">5588 / 5588</td><td class="n">0</td></tr>
+<tr><td rowspan="2">S3b frozen, <code>tcp_connect</code> control</td><td>RR</td><td class="n">never detected</td><td class="n">–</td><td class="n">3123 / 3150</td><td class="n">–</td></tr>
+<tr><td>LC</td><td class="n">never detected</td><td class="n">–</td><td class="n">5373 / 5382</td><td class="n">–</td></tr>
+<tr><td>S3c existing connections, idle 10 s</td><td>RR</td><td class="n">1540 ± 8, 1550</td><td class="n">543</td><td class="n">200 / 200 (post)</td><td class="n">–</td></tr>
+<tr><td rowspan="2">S4 all down, backend-1 restarted alone</td><td>RR</td><td class="n">1499 ± 264, 1637</td><td class="n">828</td><td class="n">fail-closed</td><td class="n">0</td></tr>
+<tr><td>LC</td><td class="n">1603 ± 47, 1676</td><td class="n">784</td><td class="n">fail-closed</td><td class="n">0</td></tr>
+</table>
+<figure><img src="../results/failure_detection_recovery.png" alt=""><figcaption>Figure 7. Detection and recovery times, 5 runs per scenario and algorithm.</figcaption></figure>
+<figure><img src="../results/failure_timelines.png" alt=""><figcaption>Figure 8. Per-request latency over time in one RR run of each scenario (planned Figure D). Dashed: fault and restart commands. Dotted: LB DOWN and UP.</figcaption></figure>
+<p><b>Detection.</b> All 45 detected failures were marked DOWN within 1.68 s, inside the 1.8 s analytical bound and the 2 s objective (O5). The spread depends on where the fault lands in the 500 ms probe cycle. Crashes can be detected sooner (as early as 0.9 s) because refused probes fail instantly instead of waiting for the 300 ms timeout. <b>In all 39 runs where the check could be computed (S1, S2, S3a, S4), no request was served by a backend between its DOWN and UP log entries</b>, and recovery took 0.5–1.0 s after restart (O7).</p>
+<p><b>Failover.</b> During the crash window, requests to the dead backend were retried on another backend after up to the 1 s connect timeout (the 1.05 s points in Figure 8). The only failures were one in-flight request per run, already being served by the killed backend when it died (5 of about 4,800). The LB correctly did not replay it (F6, O8). Network disconnection lost nothing: dials timed out and were retried, and the one request already established on the disconnected backend stalled for about 6.4 s and then <i>completed</i> after reconnection, because TCP retransmission survived the outage.</p>
+<p><b>Frozen application.</b> With the application-level probe the paused backend was detected like any other failure. With <code>tcp_connect</code> it was <b>never</b> marked DOWN: the kernel kept completing handshakes for the frozen process, so new connections kept being sent to it and 27 (RR) / 9 (LC) requests hit the 4 s client timeout. This is the main justification for the application-level probe. LC suffered three times fewer timeouts, because connections stuck on the frozen backend raise its active count and LC avoids it. The gap in Figure 8 (S3a) is a property of the load generator, not the LB: its 4 closed-loop workers each issue the next request only after the previous one finishes, so all 4 ended up blocked on the frozen backend. Those requests finished when it was unpaused.</p>
+<p><b>Existing connections (S3c).</b> Two idle connections on the paused backend stayed open when it was marked DOWN (the active count stayed at 2, F8) and were closed by the 10 s idle timeout at 9.99 s. In the drain test, a connection whose backend was unpaused before the timeout finished normally.</p>
+<p><b>All backends down (S4).</b> Once the fourth backend was DOWN, every connection was accepted and immediately reset (fail closed). Each failure takes under a millisecond and the 4 closed-loop workers retry at once, so each run logs about 150,000 rejected connections in the 4.7 s outage. That count measures how fast the LB rejects, not lost user traffic. Service resumed 0.78–0.83 s after backend-1 alone was restarted and ran on that one backend for about 3.5 s before the other three came back.</p>
+
+<h3>7.6 Packet capture (planned Figure E)</h3>
+<p><code>scripts/run_capture.sh</code> captured 875 packets on the Docker bridge (<code>docs/results/capture/lb_demo.pcapng</code>, annotated in <code>docs/results/capture/README.md</code>). The trace shows:</p>
+<ul>
+<li>The health probe as its own short TCP connection: handshake, <code>PING\n</code> (5 B), <code>PONG backend-1\n</code> (15 B), FIN.</li>
+<li>For one client request, the client's handshake completing with the LB, then a <b>separate</b> LB → backend connection from the LB's own ephemeral port 0.21 ms later.</li>
+<li>Half-close: the client's FIN relayed to the backend, followed by the backend still sending the 2,048-byte echo back.</li>
+<li>After <code>docker kill</code>, the first probe answered with RST (refused), then later probes unanswered (timeout). Both crash signatures appear in one trace.</li>
+<li>With all backends down, the client's connection accepted and then reset 0.2 ms later, with no SYN sent to any backend.</li>
+</ul>
+<pre>08:51:52.228813 172.30.0.2.57412 &gt; 172.30.0.10.8080: [S]      client -&gt; LB
+08:51:52.228985 172.30.0.2.57412 &gt; 172.30.0.10.8080: [F.]     client half-closes after "REQ 50 1024"
+08:51:52.229022 172.30.0.10.43802 &gt; 172.30.0.11.8091: [S]     LB -&gt; backend-1: new connection
+08:51:52.229173 172.30.0.10.43802 &gt; 172.30.0.11.8091: [F.]    FIN relayed (CloseWrite)
+08:51:52.279450 172.30.0.11.8091 &gt; 172.30.0.10.43802: [P.] len 1024   reply after 50 ms
+08:51:52.279505 172.30.0.10.8080 &gt; 172.30.0.2.57412: [P.] len 1024    relayed to client
+...
+08:51:59.609139 172.30.0.10.8080 &gt; 172.30.0.2.57428: [R.]    all backends DOWN: fail closed</pre>
+
+<h3>7.7 Resource use and leak check</h3>
+<table>
+<tr><th>Phase</th><th class="n">CPU % (mean / max)</th><th class="n">Memory MiB (mean / max)</th></tr>
+<tr><td>Idle, 4 backends UP (probing)</td><td class="n">1.3 / 1.4</td><td class="n">5.0 / 5.2</td></tr>
+<tr><td>W1, 100 concurrent clients (≈ 1,700 req/s)</td><td class="n">149 / 270</td><td class="n">27.3 / 28.9</td></tr>
+<tr><td>W3 10 MiB echo, 4 streams</td><td class="n">358 / 407</td><td class="n">21.6 / 24.9</td></tr>
+<tr><td>Idle after load</td><td class="n">1.0 / 1.2</td><td class="n">16.9 / 17.8</td></tr>
+</table>
+<p>CPU is per core (100 % = one core). Bulk transfer is the most expensive case at 3.6 cores, consistent with the two user-space copies per byte seen in 7.1. Short connections cost about 1.5 cores at 1,700 connections/s, mostly connection setup and teardown. Memory after load stays above the idle value because the Go runtime keeps freed heap for reuse. It is not a leak: the open file descriptors return from 64 under load to the idle 8, and active counts to 0.</p>
+
+<h2>8. Limitations</h2>
+<ul>
+<li><b>Single host.</b> Load generator, LB and backends share one CPU, and the Docker bridge adds almost no delay. Absolute latencies are lower, and tail effects from CPU contention larger, than on a real network. <code>tc netem</code> delay (optional in the plan) was not used.</li>
+<li><b>Single load balancer.</b> The LB itself is a single point of failure; redundancy (VRRP / keepalived) was excluded.</li>
+<li><b>Copy overhead.</b> The user-space copy loop costs about 32 % of bulk throughput compared with direct access. A <code>splice</code>-based relay would be faster but would lose live byte counters and the shared idle timer.</li>
+<li><b>No connection limits or weights.</b> The optional extensions were not built. A failing backend can still accept up to its full share until it is detected.</li>
+<li><b>Application probe needs cooperation.</b> <code>probe_mode: app</code> requires backends to answer <code>PING</code>. <code>tcp_connect</code> works with any TCP service but cannot detect a frozen process, as S3b shows.</li>
+<li><b>Closed-loop load generator.</b> Workers wait for each reply, so when they block (S3a, S3b) the offered load drops. An open-loop generator would show more failed requests during those windows.</li>
+<li>IPv4 TCP only; no TLS, HTTP routing or sticky sessions.</li>
+</ul>
+
+<h2>9. Conclusion</h2>
+<p>We built and evaluated a Layer 4 TCP load balancer that meets every compulsory feature and objective in the approved scope. It relays both directions with correct half-close (confirmed in the packet capture), handles 100 simultaneous connections without leaks, adds about 1.2 ms at the median for short connections, and detects crashed, unreachable and frozen backends in at most 1.68 s, after which no new request reaches them. Two findings stand out. First, an application-level health probe is necessary: a connect-only probe never detected a frozen backend. Second, least-connections matters as soon as backends differ: with one backend 200 ms slower it raised throughput by 45 % and cut mean latency by 34 % compared with round-robin, while giving identical results when backends are equal. Fail-closed behaviour makes a full outage immediate and visible, and service resumes within a second of the first backend returning.</p>
+
+<h2>10. References</h2>
+<ol class="refs">
+<li>W. Eddy (Ed.), "Transmission Control Protocol (TCP)," RFC 9293, IETF, August 2022. https://www.rfc-editor.org/rfc/rfc9293</li>
+<li>HAProxy Technologies, "HAProxy Configuration Manual" (mode tcp, balance roundrobin / leastconn, check, inter, fall, rise, timeout check). https://docs.haproxy.org/</li>
+<li>Amazon Web Services, "Health checks for Network Load Balancer target groups," Elastic Load Balancing User Guide. https://docs.aws.amazon.com/elasticloadbalancing/latest/network/target-group-health-checks.html</li>
+<li>The Go Authors, "Package net," Go standard library documentation. https://pkg.go.dev/net</li>
+<li>The Go Authors, "Data Race Detector." https://go.dev/doc/articles/race_detector</li>
+<li>Linux man-pages project, "splice(2)." https://man7.org/linux/man-pages/man2/splice.2.html</li>
+<li>Docker Inc., "Bridge network driver" and "docker container pause," Docker documentation. https://docs.docker.com/engine/network/drivers/bridge/ ; https://docs.docker.com/reference/cli/docker/container/pause/</li>
+<li>"gopkg.in/yaml.v3" package documentation. https://pkg.go.dev/gopkg.in/yaml.v3</li>
+</ol>
+<p><b>External components</b> (used, not written by us): Go standard library; <code>gopkg.in/yaml.v3</code> v3.0.1; Docker Engine and Compose; <code>golang:1.26-alpine</code> and <code>alpine:3.21</code> images; Python with pandas and Matplotlib; Wireshark <code>dumpcap</code> and <code>tcpdump</code>. HAProxy and AWS NLB were studied as references only. All code in <code>cmd/</code>, <code>internal/</code>, <code>scripts/</code>, <code>configs/</code> and <code>deploy/</code> was written by the group.</p>
+
+<h2>11. Individual Contributions</h2>
+<p>Submission 1 (Section 8.2) defined the planned split; during implementation, modules and evaluation tasks were reallocated as recorded under "Actual contribution" (commits were pushed from one account).</p>
+<table class="contrib">
+<tr><th style="width:16%">Member</th><th style="width:29%">Planned responsibilities (Submission 1)</th><th style="width:55%">Actual contribution</th></tr>
+<tr><td>Muhammad Hamza (546261)</td><td>Architecture and configuration (YAML loading and validation); round-robin and least-connections selection and connection accounting; health checker and state machine; load generator, analysis scripts and plots.</td><td>TCP relay engine (<code>internal/proxy/relay.go</code>: 32 KiB copy loop, <code>CloseWrite()</code> half-close, <code>dialWithRetries</code>/fail-closed, accept backoff, shared idle watchdog); strict YAML config (<code>internal/config</code>, <code>configs/*.yaml</code>) and <code>cmd/lb</code> 3 s drain; controlled backend (<code>internal/backend</code>, <code>cmd/backend</code>), <code>Dockerfile</code> and static-IP <code>deploy/docker-compose.yml</code>; matrix, concurrency, 100-hold, size, changed-load, failure, leak, resource and capture scripts (<code>scripts/run_*.sh</code>, helpers) plus capture annotation (<code>docs/results/capture/README.md</code>); <code>spec.md</code>, <code>scope-comparison.md</code> and <code>viva-notes.md</code>.</td></tr>
+<tr><td>Shunzab Asad (546167)</td><td>TCP relay engine (forwarding, half-close, timeouts, cleanup); connect-retry and failover; status endpoint and viewer; Docker Compose and controlled backend; failure-injection scripts; Wireshark captures and analysis.</td><td>Thread-safe pool, mutex-protected RR/LC selection with rotating tie-break, and atomic counters (<code>internal/pool</code>); active health checker (<code>internal/health</code>: fixed-ticker <code>PING</code>/<code>PONG</code> and <code>tcp_connect</code> modes, <code>fall</code>/<code>rise</code> hysteresis); <code>GET /status</code> server and CLI viewer (<code>internal/status</code>, <code>cmd/status</code>); workload generator (<code>cmd/loadgen</code>: W1/W2/W3, SHA-256 checks, CSV logs); race-detector test suites (<code>internal/proxy/*_test.go</code>, <code>health_test.go</code>, <code>pool_test.go</code>) and <code>run_all.sh</code>/<code>common.sh</code>; analysis and plotting scripts (<code>scripts/analyze*.py</code>); live demo, video recorder and slides (<code>run_demo.sh</code>, <code>record_demo.py</code>, <code>demo.mp4</code>, <code>slides.html</code>/PDF).</td></tr>
+<tr><td>Both</td><td>Design decisions, integration, cross-review of modules, experiments, report, README and demo.</td><td>Architecture and protocol design, end-to-end Docker Compose integration, cross-review of all Go packages and scripts, 5-repeat experiment execution, technical report and <code>README.md</code>.</td></tr>
+</table>
+
+<h2>Appendix A. Reproducing the Results</h2>
+<pre>docker compose -f deploy/docker-compose.yml up -d --build
+go test -race ./...
+./scripts/run_all.sh        # about 45 minutes: every experiment above, then all tables and plots</pre>
+<p>Individual scripts, configuration keys and the status CLI are documented in <code>README.md</code>. The approved-scope comparison is in <code>docs/scope-comparison.md</code>.</p>
+
+
+</body>
+</html>

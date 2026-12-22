@@ -1,5 +1,6 @@
 # Layer 4 TCP Load Balancer + 4 controlled backends on a fixed IPv4 bridge subnet.
 # Static IPs let failure tests exercise TCP timeouts/resets instead of Docker DNS NXDOMAIN.
+# Bn_EXTRA_DELAY (e.g. B4_EXTRA_DELAY=200ms) makes backend-n slower for the changed-load run.
 name: tcp-loadbalancer
 
 # Only backend-1 builds the image; the other services reuse it so parallel
@@ -16,7 +17,7 @@ services:
       context: ..
       dockerfile: Dockerfile
     container_name: backend-1
-    command: ["/app/backend", "-listen", ":8091", "-id", "backend-1"]
+    command: ["/app/backend", "-listen", ":8091", "-id", "backend-1", "-extra-delay", "${B1_EXTRA_DELAY:-0s}"]
     ports: ["8091:8091"]
     networks:
       lbnet:
@@ -25,7 +26,7 @@ services:
   backend-2:
     <<: *backend
     container_name: backend-2
-    command: ["/app/backend", "-listen", ":8092", "-id", "backend-2"]
+    command: ["/app/backend", "-listen", ":8092", "-id", "backend-2", "-extra-delay", "${B2_EXTRA_DELAY:-0s}"]
     ports: ["8092:8092"]
     networks:
       lbnet:
@@ -34,7 +35,7 @@ services:
   backend-3:
     <<: *backend
     container_name: backend-3
-    command: ["/app/backend", "-listen", ":8093", "-id", "backend-3"]
+    command: ["/app/backend", "-listen", ":8093", "-id", "backend-3", "-extra-delay", "${B3_EXTRA_DELAY:-0s}"]
     ports: ["8093:8093"]
     networks:
       lbnet:
@@ -43,7 +44,7 @@ services:
   backend-4:
     <<: *backend
     container_name: backend-4
-    command: ["/app/backend", "-listen", ":8094", "-id", "backend-4"]
+    command: ["/app/backend", "-listen", ":8094", "-id", "backend-4", "-extra-delay", "${B4_EXTRA_DELAY:-0s}"]
     ports: ["8094:8094"]
     networks:
       lbnet:

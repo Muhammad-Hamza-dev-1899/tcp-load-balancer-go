@@ -24,17 +24,25 @@ const firstLineTimeout = 5 * time.Second
 
 // Serve accepts incoming connections on ln in a loop until ln is closed.
 func Serve(ln net.Listener, id string) error {
+	return ServeWithDelay(ln, id, 0)
+}
+
+// ServeWithDelay is Serve with a fixed extra service time added to every REQ.
+// It makes one backend deliberately slower for the changed-load experiment
+// (approved scenario S2: "one backend made slower, +200 ms"). PING probes and
+// ECHO streams are not delayed, so health checks keep passing.
+func ServeWithDelay(ln net.Listener, id string, extraDelay time.Duration) error {
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
 			return err // listener was closed
 		}
 		// Handle each client in its own goroutine so slow clients don't block new ones.
-		go handle(conn, id)
+		go handle(conn, id, extraDelay)
 	}
 }
 
-func handle(conn net.Conn, id string) {
+func handle(conn net.Conn, id string, extraDelay time.Duration) {
 	defer conn.Close() // runs on every return path (error or normal exit)
 
 	remote := conn.RemoteAddr().String() // client's IP:source_port
@@ -79,7 +87,7 @@ func handle(conn net.Conn, id string) {
 
 		// Simulate backend processing time by sleeping this goroutine only
 		// (other client goroutines keep running concurrently).
-		time.Sleep(time.Duration(delayMs) * time.Millisecond)
+		time.Sleep(time.Duration(delayMs)*time.Millisecond + extraDelay)
 
 		// Send backend ID first; if client disconnected during sleep, bail out
 		// before allocating the response payload.
@@ -88,7 +96,7 @@ func handle(conn net.Conn, id string) {
 			return
 		}
 		n, err := conn.Write(make([]byte, size))
-		log.Printf("[%s] %s REQ delay=%dms sent=%d err=%v dur=%v", id, remote, delayMs, n, err, time.Since(start))
+		log.Printf("[%s] %s REQ delay=%dms extra=%v sent=%d err=%v dur=%v", id, remote, delayMs, extraDelay, n, err, time.Since(start))
 
 	case "ECHO":
 		if _, err := fmt.Fprintf(conn, "%s\n", id); err != nil {

@@ -159,15 +159,16 @@ def analyze_matrix() -> tuple[pd.DataFrame, pd.DataFrame, dict[tuple[str, str], 
     return grouped, bsum, merged_raw
 
 
-def analyze_failures() -> tuple[pd.DataFrame, dict[str, dict]]:
+def analyze_failures(results_dir: Path = RESULTS_DIR) -> tuple[pd.DataFrame, dict[str, dict]]:
+    """Analyse one run of scripts/run_failures.sh (files in results_dir)."""
     scenarios = ["s1", "s2", "s3a", "s3b", "s4"]
     rows = []
     details: dict[str, dict] = {}
 
     for sc in scenarios:
-        ev = parse_events_log(RESULTS_DIR / f"{sc}_events.log")
-        hl = parse_health_log(RESULTS_DIR / f"{sc}_lb.log")
-        csv_path = RESULTS_DIR / f"{sc}_load.csv"
+        ev = parse_events_log(results_dir / f"{sc}_events.log")
+        hl = parse_health_log(results_dir / f"{sc}_lb.log")
+        csv_path = results_dir / f"{sc}_load.csv"
         df = pd.read_csv(csv_path) if csv_path.exists() else pd.DataFrame()
 
         inject_ts = ev[0][0] if len(ev) >= 1 else None
@@ -182,9 +183,10 @@ def analyze_failures() -> tuple[pd.DataFrame, dict[str, dict]]:
         ]
 
         if sc == "s4":
-            # Cluster fail-closed occurs when all 4 backends are marked DOWN; recovery when first/all UP.
-            det_ts = down_events[-1]["ts"] if len(down_events) >= 4 else (down_events[0]["ts"] if down_events else None)
-            rec_ts = up_events[-1]["ts"] if len(up_events) >= 4 else (up_events[0]["ts"] if up_events else None)
+            # Fail-closed starts when the 4th backend is marked DOWN. Recovery is measured
+            # from restarting backend-1 alone (approved scope) to its first UP.
+            det_ts = down_events[3]["ts"] if len(down_events) >= 4 else (down_events[-1]["ts"] if down_events else None)
+            rec_ts = up_events[0]["ts"] if up_events else None
         else:
             det_ts = down_events[0]["ts"] if down_events else None
             rec_ts = up_events[0]["ts"] if up_events else None
@@ -197,6 +199,16 @@ def analyze_failures() -> tuple[pd.DataFrame, dict[str, dict]]:
         ok = total - failed
         max_lat = float(df["latency_ms"].max()) if not df.empty else float("nan")
 
+        # Correctness check: no new request may be served by backend-2 between the
+        # LB marking it DOWN and marking it UP again (S4: by any backend).
+        served_while_down = None
+        if not df.empty and det_ts is not None and rec_ts is not None:
+            st = pd.to_datetime(df["start_time_utc"], utc=True)
+            win = (st > det_ts) & (st < rec_ts) & (df["outcome"] == "ok")
+            if sc != "s4":
+                win &= df["backend_id"] == "backend-2"
+            served_while_down = int(win.sum())
+
         probe_mode = "tcp_connect" if sc == "s3b" else "app"
         note = ""
         if sc == "s3b":
@@ -204,7 +216,7 @@ def analyze_failures() -> tuple[pd.DataFrame, dict[str, dict]]:
         elif sc == "s2":
             note = "connect_timeout retry bridged detection window"
         elif sc == "s4":
-            note = "all 4 DOWN -> immediate fail-closed"
+            note = "all 4 DOWN -> immediate fail-closed; backend-1 restarted alone"
 
         rows.append(
             {
@@ -216,6 +228,7 @@ def analyze_failures() -> tuple[pd.DataFrame, dict[str, dict]]:
                 "ok_requests": ok,
                 "failed_requests": failed,
                 "max_latency_ms": round(max_lat, 1) if pd.notna(max_lat) else None,
+                "served_by_down_backend": served_while_down,
                 "note": note,
             }
         )
@@ -230,10 +243,10 @@ def analyze_failures() -> tuple[pd.DataFrame, dict[str, dict]]:
         }
 
     # Include S3c from s3c_summary.json + s3c_lb.log + s3c_post_load.csv.
-    s3c_json = RESULTS_DIR / "s3c_summary.json"
+    s3c_json = results_dir / "s3c_summary.json"
     if s3c_json.exists():
         s3c = json.loads(s3c_json.read_text(encoding="utf-8"))
-        hl = parse_health_log(RESULTS_DIR / "s3c_lb.log")
+        hl = parse_health_log(results_dir / "s3c_lb.log")
         pause_ts = parse_ts(s3c["pause_ts"])
         unpause_ts = parse_ts(s3c["unpause_ts"])
         down_events = [e for e in hl if e["state"] == "DOWN" and e["ts"] >= pause_ts]
@@ -241,7 +254,7 @@ def analyze_failures() -> tuple[pd.DataFrame, dict[str, dict]]:
         det_ms = (down_events[0]["ts"] - pause_ts).total_seconds() * 1000.0 if down_events else float("nan")
         rec_ms = (up_events[0]["ts"] - unpause_ts).total_seconds() * 1000.0 if up_events else float("nan")
 
-        post_df = pd.read_csv(RESULTS_DIR / "s3c_post_load.csv") if (RESULTS_DIR / "s3c_post_load.csv").exists() else pd.DataFrame()
+        post_df = pd.read_csv(results_dir / "s3c_post_load.csv") if (results_dir / "s3c_post_load.csv").exists() else pd.DataFrame()
         failed_post = int((post_df["outcome"] != "ok").sum()) if not post_df.empty else 0
         rows.append(
             {
@@ -344,7 +357,7 @@ def plot_rr_vs_lc_w2(grouped: pd.DataFrame, raw: dict[tuple[str, str], pd.DataFr
     ax2.set_xticks(list(x))
     ax2.set_xticklabels(labels)
     ax2.set_ylabel("Latency (ms)")
-    ax2.set_title("W2 Tail Latency: RR vs LC (mean of 3 runs)")
+    ax2.set_title("W2 Tail Latency: RR vs LC (mean of {} runs)".format(int(grouped["runs"].max())))
     ax2.grid(axis="y", linestyle="--", alpha=0.4)
     ax2.legend()
     for bars in (b1, b2):
@@ -417,7 +430,7 @@ def plot_failure_timelines(details: dict[str, dict]) -> None:
              ("s2", "S2: network disconnect + reconnect (app)"),
              ("s3a", "S3a: docker pause + unpause (app)"),
              ("s3b", "S3b: docker pause control (tcp_connect)"),
-             ("s4", "S4: all backends kill + start (fail closed)")]
+             ("s4", "S4: all backends killed, backend-1 restarted alone (fail closed)")]
     fig, axes = plt.subplots(len(order), 1, figsize=(10.5, 11.5), sharex=False)
 
     for ax, (sc, title) in zip(axes, order):
@@ -471,11 +484,15 @@ def df_to_markdown(df: pd.DataFrame) -> str:
     return "\n".join(lines)
 
 
-def write_summary_md(grouped: pd.DataFrame, fdf: pd.DataFrame, leak_df: pd.DataFrame) -> None:
+def write_summary_md(grouped: pd.DataFrame, fdf: pd.DataFrame, leak_df: pd.DataFrame, cv_df: pd.DataFrame) -> None:
     lines = ["# Experiment Summary Tables\n"]
-    lines.append("## Performance Matrix (Mean of 3 Repeats)\n")
+    runs = int(grouped["runs"].max()) if not grouped.empty else 0
+    lines.append(f"## Performance Matrix (Mean of {runs} Repeats)\n")
     lines.append(df_to_markdown(grouped.round(3)))
-    lines.append("\n\n## Failure Injection Scenarios\n")
+    if not cv_df.empty:
+        lines.append("\n\n## Per-Backend Distribution (Coefficient of Variation of Request Counts)\n")
+        lines.append(df_to_markdown(cv_df))
+    lines.append("\n\n## Failure Injection Scenarios (Single RR Run; Means over Repeats in experiments_extra.md)\n")
     lines.append(df_to_markdown(fdf))
     if not leak_df.empty:
         lines.append("\n\n## File Descriptor Leak Check\n")
@@ -487,11 +504,23 @@ def write_summary_md(grouped: pd.DataFrame, fdf: pd.DataFrame, leak_df: pd.DataF
 def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     grouped, bsum, raw = analyze_matrix()
-    fdf, fdetails = analyze_failures()
+    # Prefer the first repeated RR run (scripts/run_failure_repeats.sh); fall back to results/.
+    fail_dir = RESULTS_DIR / "failures" / "rr_r1"
+    fdf, fdetails = analyze_failures(fail_dir if fail_dir.exists() else RESULTS_DIR)
 
     grouped.round(3).to_csv(OUT_DIR / "matrix_summary.csv", index=False)
+    cv_df = pd.DataFrame()
     if not bsum.empty:
         bsum.round(2).to_csv(OUT_DIR / "backend_counts.csv", index=False)
+        # Coefficient of variation of per-backend request counts (planned Table 2).
+        cv_df = (
+            bsum.groupby(["mode", "workload"])["mean"]
+            .agg(lambda x: 100.0 * x.std(ddof=0) / x.mean())
+            .rename("count_cv_pct")
+            .round(2)
+            .reset_index()
+        )
+        cv_df.to_csv(OUT_DIR / "distribution_cv.csv", index=False)
     fdf.to_csv(OUT_DIR / "failure_summary.csv", index=False)
 
     leak_src = RESULTS_DIR / "leak_check.csv"
@@ -508,7 +537,7 @@ def main() -> None:
     if not fdf.empty:
         plot_failure_timelines(fdetails)
 
-    write_summary_md(grouped, fdf, leak_df)
+    write_summary_md(grouped, fdf, leak_df, cv_df)
 
     print("=== MATRIX SUMMARY ===")
     print(grouped.round(3).to_string(index=False))

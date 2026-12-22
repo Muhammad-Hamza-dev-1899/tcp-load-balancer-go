@@ -1,0 +1,9 @@
+mode,workload,count_cv_pct
+D0,W1,0.0
+D0,W3,0.0
+LC,W1,0.37
+LC,W2,15.51
+P1,W1,0.0
+P1,W3,0.0
+RR,W1,0.0
+RR,W2,0.0
